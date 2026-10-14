@@ -17,7 +17,7 @@ Flow:
       ↓
     fetch_memory      (GCS user corrections)
       ↓
-    call_llm          (Modal Gemma4 LoRA via ChatClient)
+    call_llm          (get_chat_client() 가 고른 백엔드)
       ↓
      END
 
@@ -27,9 +27,9 @@ hop entirely, saving ~100~300ms per message.
 
 Mermaid diagram can be regenerated via::
 
+    from run.services.chat import get_chat_client
     from run.services.chat.chat_agent_graph import build_chat_agent
-    from run.services.chat.chat_client import ChatClient
-    graph = build_chat_agent(ChatClient())
+    graph = build_chat_agent(get_chat_client())
     print(graph.get_graph().draw_mermaid())
 """
 
@@ -41,7 +41,6 @@ from typing import Any, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from .chat_client import ChatClient
 from .patchnote_search import get_patch_context
 
 
@@ -57,8 +56,8 @@ class ChatAgentState(TypedDict, total=False):
     user_message: str
     history: list[dict[str, str]]
     guild_id: Optional[Any]          # 메모리 스코프용 (서버별 분리)
-    user_id: Optional[Any]           # Managed Agents 세션 매핑 키 (guild,user) 단위
-    discord_channel: Optional[Any]   # Managed Agents가 StatsLayoutView 전송할 때 사용
+    user_id: Optional[Any]           # 기억 도구 스코프 키 (guild,user) 단위
+    discord_channel: Optional[Any]   # 도구가 StatsLayoutView 등 결과 카드를 보낼 채널
 
     # 중간 상태 (노드들이 채움)
     intent: str
@@ -104,13 +103,12 @@ async def fetch_memory(state: ChatAgentState) -> dict:
     }
 
 
-def make_call_llm(client: ChatClient):
-    """ChatClient 의존성을 주입받는 노드 팩토리."""
+def make_call_llm(client: Any):
+    """채팅 클라이언트(`chat(message, history, context, ...)`)를 주입받는 노드 팩토리."""
 
     async def call_llm(state: ChatAgentState) -> dict:
         t0 = time.time()
-        # discord_channel은 Managed Agents가 StatsLayoutView 전송할 때만 사용.
-        # guild_id/user_id는 Managed Agents 세션 매핑 키. Modal 백엔드는 무시.
+        # discord_channel 은 도구가 결과 카드를 보낼 곳, guild_id/user_id 는 기억 도구의 스코프 키.
         kwargs = {}
         ch = state.get("discord_channel")
         if ch is not None:
@@ -141,7 +139,7 @@ def route_by_intent(state: ChatAgentState) -> str:
 
 # ────────────── Graph builder ──────────────
 
-def build_chat_agent(client: ChatClient):
+def build_chat_agent(client: Any):
     """chat_client를 주입받아 compile된 StateGraph 앱을 반환."""
     graph = StateGraph(ChatAgentState)
 

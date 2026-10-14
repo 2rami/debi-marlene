@@ -2,7 +2,9 @@
 
 dataset.json 의 모든 질문을 4 개 모델에 던지고 응답을 results.jsonl 로 적재.
 
-  python3 dashboard/backend/llm_eval/runner.py [--limit N] [--models gemma,haiku,sonnet,gpt]
+  python3 dashboard/backend/llm_eval/runner.py [--limit N] [--models exaone-3.5-2.4b-ollama,haiku-4.5,gpt-5.4-mini]
+
+Gemma4 LoRA(Modal)는 2026-10-14 에 서버를 내려 더는 수집할 수 없다 — 기존 결과 파일엔 남아 있다.
 
 각 응답 항목:
   {q_id, model, response, latency_ms, input_tokens, output_tokens, cost_usd, error?}
@@ -19,7 +21,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 import aiohttp
 
@@ -35,53 +36,16 @@ SYSTEM_PROMPT = (
 
 # 모델별 단가 (USD per 1M tokens, 2026-05 기준). self-host 는 시간당 인프라 비용을 호출당으로 환산
 PRICING = {
-    "gemma-4-e4b-lora-modal": {"input": 0.0,  "output": 0.0,  "infra_per_call_usd": 0.0012},  # A10G $1.10/h, ~3s/call
     "exaone-3.5-2.4b-ollama": {"input": 0.0,  "output": 0.0,  "infra_per_call_usd": 0.0},     # 로컬 추론, infra cost 0
     "haiku-4.5":              {"input": 1.0,  "output": 5.0},
     "gpt-5.4-mini":           {"input": 0.75, "output": 4.5},
 }
 
-GEMMA_MODAL_URL = "https://goenho0613--gemma4-chat-server-gemma4chat-chat.modal.run"
 OLLAMA_URL = "http://localhost:11434/api/chat"
 EXAONE_TAG = "exaone3.5:2.4b"
 
 
 # ---------- 모델 호출 ----------
-
-async def call_gemma(session: aiohttp.ClientSession, prompt: str, context: str | None = None, history: list | None = None) -> dict:
-    """Modal LoRA endpoint. system_prompt 던져서 페르소나 우회. context 있으면 RAG 모드. history 있으면 multi-turn."""
-    sys_prompt = SYSTEM_PROMPT
-    if context:
-        sys_prompt += f"\n\n[참고 자료 - 답변 시 반드시 이 내용을 우선 인용]\n{context}"
-    body = {
-        "message": prompt,
-        "system_prompt": sys_prompt,
-        "max_tokens": 250,
-    }
-    if history:
-        # Modal endpoint history 포맷: [{user, assistant}, ...] (run/services/chat/gemma4_modal_server.py 참조)
-        pairs = []
-        u = None
-        for t in history:
-            if t["role"] == "user":
-                u = t["content"]
-            elif t["role"] == "assistant" and u is not None:
-                pairs.append({"user": u, "assistant": t["content"]})
-                u = None
-        body["history"] = pairs
-    t0 = time.perf_counter()
-    async with session.post(GEMMA_MODAL_URL, json=body, timeout=aiohttp.ClientTimeout(total=120)) as r:
-        data = await r.json()
-    elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    if "response" not in data:
-        return {"error": data.get("error", "no response field"), "latency_ms": elapsed_ms}
-    return {
-        "response": data["response"].strip(),
-        "latency_ms": elapsed_ms,
-        "input_tokens": None,
-        "output_tokens": None,
-    }
-
 
 async def call_ollama(session: aiohttp.ClientSession, model_tag: str, prompt: str, context: str | None = None, history: list | None = None) -> dict:
     """Ollama 로컬. /api/chat. context 있으면 system 에 합침. history 있으면 multi-turn."""
@@ -199,9 +163,7 @@ def calc_cost(model_key: str, in_tok: int | None, out_tok: int | None) -> float:
 
 async def run_one(session, model_key: str, q_id: str, prompt: str, keys: dict, context: str | None = None, history: list | None = None) -> dict:
     try:
-        if model_key == "gemma-4-e4b-lora-modal":
-            r = await call_gemma(session, prompt, context=context, history=history)
-        elif model_key == "exaone-3.5-2.4b-ollama":
+        if model_key == "exaone-3.5-2.4b-ollama":
             r = await call_ollama(session, EXAONE_TAG, prompt, context=context, history=history)
         elif model_key == "haiku-4.5":
             r = await call_anthropic(session, "claude-haiku-4-5", prompt, keys["anthropic"], context=context, history=history)
@@ -222,7 +184,7 @@ async def main():
     ap.add_argument("--dataset", required=True, choices=["maple", "er", "multiturn"], help="maple/er/multiturn")
     ap.add_argument("--mode", required=True, choices=["closed", "open"], help="closed-book vs open-book(RAG context 주입). multiturn 에선 무시 가능")
     ap.add_argument("--limit", type=int, default=None, help="첫 N개 질문만 (디버그용)")
-    ap.add_argument("--models", default="gemma-4-e4b-lora-modal,exaone-3.5-2.4b-ollama,haiku-4.5,gpt-5.4-mini")
+    ap.add_argument("--models", default="exaone-3.5-2.4b-ollama,haiku-4.5,gpt-5.4-mini")
     ap.add_argument("--concurrency", type=int, default=4, help="모델 간 병렬도")
     args = ap.parse_args()
 

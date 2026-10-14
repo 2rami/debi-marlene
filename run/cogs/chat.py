@@ -6,12 +6,12 @@
 진입점:
     - unified(기존봇): /대화 슬래시 커맨드만 (이 Cog의 chat_slash)
     - debi/marlene 솔로봇:
-      - 지정 채널 + 호명 키워드 → on_message 경로로 Managed Agent 호출 (tool 사용 가능)
+      - 지정 채널 + 호명 키워드 → on_message 경로로 채팅 에이전트 호출 (tool 사용 가능)
       - 지정 채널 + 비키워드 → ChimeInCog의 자율 판단만 (tool 없이 가벼운 응답)
       - 비지정 채널 → 완전 무반응
 
 패치노트 검색 연동: "에이든 패치" -> V2 컴포넌트 표시
-대화 메모리: (guild_id, user_id) 단위로 SQLite 저장, Claude 자율 도구로 관리
+대화 메모리: (guild_id, user_id) 단위로 SQLite 저장, 에이전트가 기억 도구로 관리
 """
 
 import discord
@@ -172,7 +172,7 @@ class ChatCog(commands.Cog, name="대화"):
         self.client = get_chat_client()
         self.chat_agent = build_chat_agent(self.client)
         # unified: /대화 슬래시 전용 (on_message 없음)
-        # debi/marlene 솔로: 지정 채널 + 호명 키워드 시 on_message → Managed Agent (tool 사용)
+        # debi/marlene 솔로: 지정 채널 + 호명 키워드 시 on_message → 채팅 에이전트 (tool 사용)
         self.identity = _IDENTITY
 
     async def cog_unload(self):
@@ -183,7 +183,7 @@ class ChatCog(commands.Cog, name="대화"):
         """솔로봇 전용 키워드 응답.
 
         지정 채널 + 호명 키워드 ('데비야' / '마를렌아' 등)가 매칭되면
-        Managed Agent 경유로 응답 (tool: search_player_stats, get_character_stats 등 사용 가능).
+        채팅 에이전트 경유로 응답 (tool: search_player_stats, get_character_stats 등 사용 가능).
         그 외 메시지(비키워드)는 ChimeInCog이 가벼운 judge로 처리.
         """
         if message.author.bot:
@@ -219,7 +219,7 @@ class ChatCog(commands.Cog, name="대화"):
         await self._respond_via_agent(message, message.content)
 
     async def _respond_via_agent(self, message: discord.Message, user_msg: str):
-        """Managed Agent 경유 응답 (tool 사용 가능)."""
+        """채팅 에이전트 경유 응답 (tool 사용 가능)."""
         guild_id = message.guild.id if message.guild else None
 
         # 차단 체크 — 관리자가 이 유저의 chat 기능을 차단했으면 응답 안 함

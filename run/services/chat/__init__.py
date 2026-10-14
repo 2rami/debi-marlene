@@ -1,7 +1,7 @@
 """챗 서비스 진입점.
 
 CHAT_BACKEND 환경변수로 백엔드 선택:
-    CHAT_BACKEND=modal    → Modal Gemma4 LoRA (기본값, LangGraph 파이프라인)
+    CHAT_BACKEND=deepseek → 딥시크(OpenGateway) + 도구 루프 (기본값)
     CHAT_BACKEND=managed  → Anthropic Managed Agents (Anthropic 서버가 loop)
 
 Managed 사용 전 사전 작업:
@@ -11,20 +11,18 @@ Managed 사용 전 사전 작업:
 
 import os
 
-from .chat_client import ChatClient
-
-__all__ = ["ChatClient", "get_chat_client"]
+__all__ = ["get_chat_client"]
 
 
 def get_chat_client():
     """CHAT_BACKEND 환경변수에 따라 적절한 클라이언트 인스턴스 반환.
 
-    두 클라이언트 모두 동일한 `chat(message, history, context)` 인터페이스 구현.
-    Modal은 `build_chat_agent(client)`로 LangGraph에 주입,
-    Managed는 자체 에이전트 루프로 실행 (LangGraph 우회).
+    두 클라이언트 모두 동일한 `chat(message, history, context)` 인터페이스를 구현하고
+    `build_chat_agent(client)`로 LangGraph에 주입된다.
     """
-    backend = os.getenv("CHAT_BACKEND", "modal").lower()
+    backend = os.getenv("CHAT_BACKEND", "deepseek").lower()
     if backend == "managed":
         from .managed_agents_client import ManagedAgentsClient
         return ManagedAgentsClient()
-    return ChatClient()
+    from .deepseek_chat_client import DeepSeekChatClient
+    return DeepSeekChatClient()

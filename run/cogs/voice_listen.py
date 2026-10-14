@@ -36,6 +36,8 @@ import discord.ext.voice_recv as voice_recv
 
 from run.services.voice_manager import VoiceManager
 from run.services.tts import TTSService
+from run.services.voice import config as live_config
+from run.services.voice.live_session import BARGE_IN_SEC, LiveSession
 from run.utils.command_logger import log_command_usage
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,9 @@ VAD_AGGRESSIVENESS = 3   # 0(느슨) ~ 3(엄격)
 PRE_BUFFER_SEC = 0.4     # 발화 시작 전 포함할 오디오 (초)
 PRE_BUFFER_FRAMES = int(PRE_BUFFER_SEC / (FRAME_DURATION_MS / 1000))
 SILENCE_FRAMES = int(0.6 / (FRAME_DURATION_MS / 1000))  # 0.6초 무음 시 발화 종료
+# 실시간 모드는 받아쓰기·대사 생성이 빨라 말 끝 대기가 지연의 큰 몫이 된다. 문장 중간 끊김과 맞바꿔 줄였다.
+LIVE_SILENCE_SEC = 0.45
+LIVE_SILENCE_FRAMES = int(LIVE_SILENCE_SEC / (FRAME_DURATION_MS / 1000))
 MIN_SPEECH_FRAMES = int(0.4 / (FRAME_DURATION_MS / 1000))  # 0.4초 이하는 헛발화로 간주
 MAX_SPEECH_SEC = 8
 
@@ -129,13 +134,15 @@ def pcm_to_mono_16k(pcm: bytes) -> bytes:
 class SpeechDetector:
     """유저별 VAD + pre-buffer 기반 발화 감지기"""
 
-    def __init__(self):
+    def __init__(self, silence_frames: int = SILENCE_FRAMES):
         self.vad = webrtcvad.Vad(VAD_AGGRESSIVENESS)
         self.decoder = OpusDecoder()
         self.pre_buffer: deque = deque(maxlen=PRE_BUFFER_FRAMES)
         self.speech_chunks: list[bytes] = []
         self.is_speaking: bool = False
         self.silence_count: int = 0
+        self.silence_frames = silence_frames
+        self.last_feed = time.monotonic()
         self._lock = threading.Lock()
 
     def feed_opus(self, opus_data: bytes) -> Optional[bytes]:
@@ -157,6 +164,7 @@ class SpeechDetector:
             is_speech = False
 
         with self._lock:
+            self.last_feed = time.monotonic()
             if is_speech:
                 if not self.is_speaking:
                     # 발화 시작 -- pre-buffer 포함
@@ -173,12 +181,19 @@ class SpeechDetector:
                 if self.is_speaking:
                     self.silence_count += 1
                     self.speech_chunks.append(pcm)  # trailing silence 포함
-                    if self.silence_count >= SILENCE_FRAMES:
+                    if self.silence_count >= self.silence_frames:
                         return self._finalize()
                 else:
                     # 대기 중 -- pre-buffer에 추가
                     self.pre_buffer.append(pcm)
 
+        return None
+
+    def flush_if_idle(self, idle_sec: float) -> Optional[bytes]:
+        """디스코드는 말을 멈추면 패킷을 아예 안 보낸다 — 무음 프레임이 쌓이길 기다리면 발화가 안 끝나므로 시간으로 마감한다."""
+        with self._lock:
+            if self.is_speaking and time.monotonic() - self.last_feed >= idle_sec:
+                return self._finalize()
         return None
 
     def _finalize(self) -> Optional[bytes]:
@@ -217,13 +232,21 @@ class ListenSink(voice_recv.AudioSink):
     완성된 발화는 asyncio 이벤트 루프로 넘겨서 처리.
     """
 
-    def __init__(self, cog: "VoiceListenCog", guild_id: str, text_channel: discord.TextChannel):
+    def __init__(
+        self,
+        cog: "VoiceListenCog",
+        guild_id: str,
+        text_channel: discord.TextChannel,
+        live_session: Optional[LiveSession] = None,
+    ):
         super().__init__()
         self.cog = cog
         self.guild_id = guild_id
         self.text_channel = text_channel
+        self.live_session = live_session
         self.detectors: Dict[int, SpeechDetector] = {}
         self._user_map: Dict[int, discord.Member] = {}
+        self._barged_in: set[int] = set()
         self._first_data = True
         self._feed_count = 0
 
@@ -278,24 +301,46 @@ class ListenSink(voice_recv.AudioSink):
 
         # SpeechDetector에 피딩
         if uid not in self.detectors:
-            self.detectors[uid] = SpeechDetector()
+            self.detectors[uid] = SpeechDetector(
+                LIVE_SILENCE_FRAMES if self.live_session else SILENCE_FRAMES
+            )
 
         wav_bytes = self.detectors[uid].feed_opus(opus_data)
+        if self.live_session is not None:
+            self._check_barge_in(uid)
         if wav_bytes is not None:
-            # 발화 완성 -- asyncio 이벤트 루프로 처리 넘기기
-            member = self._user_map.get(uid)
-            duration = len(wav_bytes) / (SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH)
-            logger.warning(f"[듣기] 발화 감지: {getattr(member, 'display_name', uid)} {duration:.1f}초")
-            self.cog.bot.loop.call_soon_threadsafe(
-                asyncio.ensure_future,
-                self.cog.process_speech(self.text_channel, member, wav_bytes, duration),
-            )
+            self.cog.bot.loop.call_soon_threadsafe(self._emit, uid, wav_bytes)
 
         self._feed_count += 1
         if self._feed_count in (10, 100, 500):
             det = self.detectors.get(uid)
             speaking = det.is_speaking if det else False
             logger.warning(f"[듣기] feed #{self._feed_count} speaking={speaking}")
+
+    def _emit(self, uid: int, wav_bytes: bytes):
+        """완성된 발화를 처리로 넘긴다. 이벤트 루프 스레드에서 불린다."""
+        member = self._user_map.get(uid)
+        duration = len(wav_bytes) / (SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH)
+        logger.warning(f"[듣기] 발화 감지: {getattr(member, 'display_name', uid)} {duration:.1f}초")
+        asyncio.ensure_future(self.cog.process_speech(self.text_channel, member, wav_bytes, duration))
+
+    def flush_idle(self, idle_sec: float):
+        for uid, det in list(self.detectors.items()):
+            wav_bytes = det.flush_if_idle(idle_sec)
+            if wav_bytes is not None:
+                self._emit(uid, wav_bytes)
+
+    def _check_barge_in(self, uid: int):
+        """봇이 말하는 중 유저가 이어 말하면 발화가 끝나기 전에 바로 멈추게 한다(발화당 한 번)."""
+        det = self.detectors[uid]
+        if not det.is_speaking:
+            self._barged_in.discard(uid)
+            return
+        if uid in self._barged_in or det.speech_duration < BARGE_IN_SEC:
+            return
+        if self.live_session.is_speaking():
+            self._barged_in.add(uid)
+            self.cog.bot.loop.call_soon_threadsafe(self.live_session.barge_in)
 
     def cleanup(self):
         self.detectors.clear()
@@ -326,6 +371,7 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.active_sinks: Dict[str, ListenSink] = {}
+        self.live_sessions: Dict[str, LiveSession] = {}
         self.tts_services: Dict[str, TTSService] = {}
         # 유저별 듣기 모드: {user_id: expiry_time}
         self.listen_mode: Dict[int, float] = {}
@@ -417,7 +463,11 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
             await interaction.followup.send(f"음성채널 연결 실패: {e}")
             return
 
-        sink = ListenSink(self, guild_id, interaction.channel)
+        live = live_config.is_configured() and live_config.is_live_user(interaction.user.id)
+        session = LiveSession(guild_id, interaction.channel) if live else None
+        if session:
+            self.live_sessions[guild_id] = session
+        sink = ListenSink(self, guild_id, interaction.channel, live_session=session)
 
         try:
             vc.listen(sink)
@@ -427,10 +477,14 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
             await interaction.followup.send(f"듣기 시작 실패: {e}")
             return
 
-        await interaction.followup.send(
-            f"듣기 시작 - {voice_channel.name}\n\"데비야\" 같은 키워드로 말 걸어봐."
-        )
-        logger.info(f"[듣기] 시작: {interaction.guild.name} / {voice_channel.name}")
+        if live:
+            asyncio.create_task(self._poll_idle(guild_id, sink))
+            await interaction.followup.send(f"듣기 시작 - {voice_channel.name} (실시간 대화)\n그냥 말 걸면 돼.")
+        else:
+            await interaction.followup.send(
+                f"듣기 시작 - {voice_channel.name}\n\"데비야\" 같은 키워드로 말 걸어봐."
+            )
+        logger.info(f"[듣기] 시작: {interaction.guild.name} / {voice_channel.name} (실시간={live})")
 
     @app_commands.command(name="듣기중지", description="음성채널 듣기 중지")
     @app_commands.guild_only()
@@ -458,10 +512,19 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
         await self.stop_listening(guild_id)
         await interaction.response.send_message("듣기 중지.")
 
+    async def _poll_idle(self, guild_id: str, sink: ListenSink):
+        """패킷이 끊긴 지 LIVE_SILENCE_SEC 이 지난 발화를 마감한다. 듣기가 끝나 sink 가 빠지면 같이 멈춘다."""
+        while self.active_sinks.get(guild_id) is sink:
+            sink.flush_idle(LIVE_SILENCE_SEC)
+            await asyncio.sleep(0.05)
+
     async def stop_listening(self, guild_id: str):
         sink = self.active_sinks.pop(guild_id, None)
         if sink:
             sink.cleanup()
+        session = self.live_sessions.pop(guild_id, None)
+        if session:
+            await session.close()
 
         vm = VoiceManager()
         vm.listening_guilds.discard(guild_id)
@@ -519,6 +582,11 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
         wav_bytes: bytes,
         duration: float,
     ):
+        session = self.live_sessions.get(str(text_channel.guild.id))
+        if session:
+            session.on_utterance(member, wav_bytes)
+            return
+
         uid = member.id if member else 0
         display = member.display_name if member else "unknown"
         in_listen_mode = self._is_listen_mode(uid)
@@ -656,7 +724,7 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
                 if not line:
                     continue
                 if speaker not in self.tts_services:
-                    svc = TTSService(speaker=speaker, engine="cosyvoice3")
+                    svc = TTSService(speaker=speaker, engine="local")
                     await svc.initialize()
                     self.tts_services[speaker] = svc
                 audio_path = await self.tts_services[speaker].text_to_speech(text=line)

@@ -26,22 +26,23 @@ logger = logging.getLogger(__name__)
 # 효과음 파일 경로
 SFX_DIR = os.path.join(os.path.dirname(__file__), "..", "assets", "sfx")
 
-# 음성 이름 매핑
-VOICE_NAMES = {
-    "debi": "데비", "marlene": "마를렌",
-    "edge_sunhi": "SunHi", "edge_injoon": "InJoon", "edge_hyunsu": "Hyunsu",
-}
+VOICE_NAMES = {"debi": "데비", "marlene": "마를렌"}
+VALID_VOICES = list(VOICE_NAMES)
+DEFAULT_VOICE = "debi"
 
-# 유효 보이스. edge_ 접두사는 무료(Edge TTS), 나머지는 크레딧 차감 대상.
-VALID_VOICES = ["debi", "marlene", "edge_sunhi", "edge_injoon", "edge_hyunsu"]
+
+def resolve_voice(guild_settings: dict, user_id: str) -> str:
+    """개인 설정 → 서버 기본값 → 데비 순. 걷어낸 목소리(edge_*·alex)가 저장돼 있으면 건너뛴다."""
+    for voice in (guild_settings.get("user_voices", {}).get(user_id), guild_settings.get("tts_voice")):
+        if voice in VALID_VOICES:
+            return voice
+    return DEFAULT_VOICE
 
 # 전역 인스턴스
 audio_player: Optional[AudioPlayer] = None
 
 # 캐릭터별 TTS 서비스 캐시
 tts_services: dict = {}
-# Edge TTS 폴백 서비스 캐시
-edge_tts_services: dict = {}
 
 # 서버별 TTS 재생 큐 (생성은 병렬, 재생은 순서대로)
 tts_playback_queues: Dict[str, asyncio.Queue] = {}
@@ -49,36 +50,15 @@ tts_workers: Dict[str, asyncio.Task] = {}
 
 
 async def get_tts_service(character: str = "default") -> TTSService:
-    """캐릭터에 맞는 TTS 서비스를 가져옵니다.
-    edge_ 접두사면 Edge TTS 직접 사용."""
+    """캐릭터에 맞는 TTS 서비스를 가져옵니다."""
     global tts_services
-
-    # Edge TTS 직접 선택 (edge_sunhi, edge_injoon, edge_hyunsu)
-    if character.startswith("edge_"):
-        return await get_edge_tts_service(character)
 
     if character in tts_services:
         return tts_services[character]
 
-    logger.info(f"CosyVoice3 TTS 사용 ({character})")
-    tts_service = TTSService(speaker=character, engine="cosyvoice3")
+    tts_service = TTSService(speaker=character, engine="local")
     await tts_service.initialize()
     tts_services[character] = tts_service
-
-    return tts_service
-
-
-async def get_edge_tts_service(character: str = "debi") -> TTSService:
-    """Edge TTS 서비스를 가져옵니다."""
-    global edge_tts_services
-
-    if character in edge_tts_services:
-        return edge_tts_services[character]
-
-    logger.info(f"Edge TTS 초기화 ({character})")
-    tts_service = TTSService(speaker=character, engine="edge")
-    await tts_service.initialize()
-    edge_tts_services[character] = tts_service
 
     return tts_service
 
@@ -188,47 +168,20 @@ class VoiceCog(commands.Cog, name="TTS"):
                 channel_info = f"읽을 채널: {tts_channel.mention}" if tts_channel else "읽을 채널: (삭제된 채널)"
 
                 # 현재 목소리 정보
-                user_id = str(interaction.user.id)
-                user_voices = guild_settings.get("user_voices", {})
-                current_voice = user_voices.get(user_id) or guild_settings.get("tts_voice", "edge_sunhi")
-                voice_names = VOICE_NAMES
-                voice_display = voice_names.get(current_voice, current_voice)
+                voice_display = VOICE_NAMES[resolve_voice(guild_settings, str(interaction.user.id))]
 
                 is_admin = interaction.user.guild_permissions.administrator
-                is_edge_voice = current_voice.startswith("edge_")
-
-                if is_edge_voice:
-                    # Edge TTS: 서버 불필요, 즉시 준비 완료
-                    embed = discord.Embed(
-                        title="TTS 입장",
-                        description=f"{voice_channel.mention}에 입장했어요!\n\n"
-                                   f"{channel_info}\n"
-                                   f"내 목소리: **{voice_display}** (Edge TTS)\n\n"
-                                   "준비 완료!",
-                        color=0x00FF00
-                    )
-                    view = TTSControlView(guild_id, interaction.user.id, is_admin)
-                    msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
-                    view.message = msg
-
-                    # Edge라도 Modal 서버 상태는 보여줌 (백그라운드)
-                    asyncio.create_task(self._update_server_status(msg, voice_channel, channel_info, voice_display, is_admin, guild_id, interaction.user.id, is_edge=True))
-                else:
-                    # AI 음성: Modal 서버 워밍업 필요
-                    embed = discord.Embed(
-                        title="TTS 입장",
-                        description=f"{voice_channel.mention}에 입장했어요!\n\n"
-                                   f"{channel_info}\n"
-                                   f"내 목소리: **{voice_display}**\n\n"
-                                   "TTS 서버를 준비하고 있어요...",
-                        color=0xFFA500
-                    )
-                    view = TTSControlView(guild_id, interaction.user.id, is_admin)
-                    msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
-                    view.message = msg
-
-                    # Modal TTS 서버 워밍업 + 상태 표시
-                    asyncio.create_task(self._update_server_status(msg, voice_channel, channel_info, voice_display, is_admin, guild_id, interaction.user.id, is_edge=False))
+                embed = discord.Embed(
+                    title="TTS 입장",
+                    description=f"{voice_channel.mention}에 입장했어요!\n\n"
+                               f"{channel_info}\n"
+                               f"내 목소리: **{voice_display}**\n\n"
+                               "준비 완료!",
+                    color=0x00FF00
+                )
+                view = TTSControlView(guild_id, interaction.user.id, is_admin)
+                msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
+                view.message = msg
             else:
                 await interaction.followup.send(
                     "음성 채널 입장에 실패했어요. 다시 시도해주세요.",
@@ -247,71 +200,6 @@ class VoiceCog(commands.Cog, name="TTS"):
             except:
                 pass
 
-    async def _update_server_status(self, msg, voice_channel, channel_info, voice_display, is_admin, guild_id, user_id, is_edge: bool):
-        """Modal TTS 서버 상태를 확인하고 메시지를 업데이트합니다."""
-        try:
-            from run.services.tts.cosyvoice3_client import CosyVoice3Client
-            results = await CosyVoice3Client.warmup_all_servers()
-
-            # 서버 상태 라인 생성
-            status_lines = []
-            has_error = False
-            all_ready = True
-            for name, status in results.items():
-                if status == "running":
-                    mark = "[OK]"
-                elif status == "starting":
-                    mark = "[준비중]"
-                    all_ready = False
-                else:
-                    mark = "[오류]"
-                    has_error = True
-                    all_ready = False
-                status_lines.append(f"  {mark} {name}")
-
-            server_status_text = "AI 서버 상태:\n" + "\n".join(status_lines)
-
-            if is_edge:
-                # Edge TTS 사용자: 이미 준비 완료 상태, 서버 상태만 추가 표시
-                embed = discord.Embed(
-                    title="TTS 입장",
-                    description=f"{voice_channel.mention}에 입장했어요!\n\n"
-                               f"{channel_info}\n"
-                               f"내 목소리: **{voice_display}** (Edge TTS)\n\n"
-                               "준비 완료!\n\n"
-                               f"{server_status_text}"
-                               + ("\n서버 오류 시 Edge TTS로 자동 전환됩니다." if has_error else ""),
-                    color=0x00FF00
-                )
-            else:
-                # AI 음성 사용자: 서버 상태에 따라 색상 변경
-                if all_ready:
-                    desc = (f"{voice_channel.mention}에 입장했어요!\n\n"
-                            f"{channel_info}\n"
-                            f"내 목소리: **{voice_display}**\n\n"
-                            f"TTS 서버 준비 완료!\n\n"
-                            f"{server_status_text}")
-                    color = 0x00FF00
-                else:
-                    note = "\n준비중인 서버는 첫 메시지에서 시간이 걸릴 수 있어요."
-                    if has_error:
-                        note += "\n서버 오류 시 Edge TTS로 자동 전환됩니다."
-                    desc = (f"{voice_channel.mention}에 입장했어요!\n\n"
-                            f"{channel_info}\n"
-                            f"내 목소리: **{voice_display}**\n\n"
-                            f"{server_status_text}\n"
-                            f"{note}")
-                    color = 0xFF6B6B if has_error else 0xFFA500
-
-                embed = discord.Embed(title="TTS 입장", description=desc, color=color)
-
-            view = TTSControlView(guild_id, user_id, is_admin)
-            view.message = msg
-            await msg.edit(embed=embed, view=view)
-        except Exception as e:
-            logger.warning(f"TTS 서버 상태 확인 실패: {e}")
-
-
 class TTSControlView(discord.ui.View):
     """TTS 컨트롤 뷰 - 목소리 선택, 퇴장, 채널설정"""
 
@@ -324,11 +212,8 @@ class TTSControlView(discord.ui.View):
         voice_select = discord.ui.Select(
             placeholder="내 목소리 변경",
             options=[
-                discord.SelectOption(label="SunHi", value="edge_sunhi", description="Edge TTS (여성)"),
-                discord.SelectOption(label="InJoon", value="edge_injoon", description="Edge TTS (남성)"),
-                discord.SelectOption(label="Hyunsu", value="edge_hyunsu", description="Edge TTS (남성, 다국어)"),
-                discord.SelectOption(label="데비", value="debi", description="AI 음성 (서버 준비 필요)"),
-                discord.SelectOption(label="마를렌", value="marlene", description="AI 음성 (서버 준비 필요)"),
+                discord.SelectOption(label="데비", value="debi", description="AI 음성"),
+                discord.SelectOption(label="마를렌", value="marlene", description="AI 음성"),
                 discord.SelectOption(label="서버 기본값", value="default"),
             ]
         )
@@ -383,10 +268,8 @@ class TTSControlView(discord.ui.View):
             if "user_voices" in guild_settings and user_id in guild_settings["user_voices"]:
                 del guild_settings["user_voices"][user_id]
             await asyncio.to_thread(save_settings, settings)
-            server_voice = guild_settings.get("tts_voice", "edge_sunhi")
-            voice_names = VOICE_NAMES
             await interaction.followup.send(
-                f"서버 기본값({voice_names.get(server_voice, server_voice)})으로 변경했어요!",
+                f"서버 기본값({VOICE_NAMES[resolve_voice(guild_settings, user_id)]})으로 변경했어요!",
                 ephemeral=True
             )
         else:
@@ -396,36 +279,10 @@ class TTSControlView(discord.ui.View):
             await asyncio.to_thread(save_settings, settings)
             voice_names = VOICE_NAMES
 
-            is_ai_voice = selected in ("debi", "marlene")
-            if is_ai_voice:
-                await interaction.followup.send(
-                    f"{voice_names.get(selected, selected)} 목소리로 변경했어요! AI 서버 상태를 확인하고 있어요...",
-                    ephemeral=True
-                )
-                # AI 음성 선택 시 Modal 서버 워밍업 + 상태 표시
-                try:
-                    from run.services.tts.cosyvoice3_client import CosyVoice3Client
-                    results = await CosyVoice3Client.warmup_all_servers()
-                    status_lines = []
-                    for name, status in results.items():
-                        if status == "running":
-                            mark = "[OK]"
-                        elif status == "starting":
-                            mark = "[준비중]"
-                        else:
-                            mark = "[오류]"
-                        status_lines.append(f"  {mark} {name}")
-                    await interaction.followup.send(
-                        f"AI 서버 상태:\n" + "\n".join(status_lines),
-                        ephemeral=True
-                    )
-                except Exception:
-                    pass
-            else:
-                await interaction.response.send_message(
-                    f"{voice_names.get(selected, selected)} 목소리로 변경했어요!",
-                    ephemeral=True
-                )
+            await interaction.followup.send(
+                f"{voice_names.get(selected, selected)} 목소리로 변경했어요!",
+                ephemeral=True
+            )
 
     async def _on_leave(self, interaction: discord.Interaction):
         """음성 채널 퇴장"""
@@ -537,9 +394,6 @@ class ServerVoiceSelectView(discord.ui.View):
     @discord.ui.select(
         placeholder="서버 기본 목소리 선택",
         options=[
-            discord.SelectOption(label="SunHi", value="edge_sunhi", description="Edge TTS (여성)"),
-            discord.SelectOption(label="InJoon", value="edge_injoon", description="Edge TTS (남성)"),
-            discord.SelectOption(label="Hyunsu", value="edge_hyunsu", description="Edge TTS (남성, 다국어)"),
             discord.SelectOption(label="데비", value="debi", description="AI 음성"),
             discord.SelectOption(label="마를렌", value="marlene", description="AI 음성"),
         ]
@@ -606,11 +460,7 @@ async def _generate_tts_audio(
 ):
     """TTS 오디오를 생성하고 PCM 변환 후 Future에 결과를 설정합니다."""
     try:
-        user_id = str(message.author.id)
-        user_voices = guild_settings.get("user_voices", {})
-        tts_voice = user_voices.get(user_id) or guild_settings.get("tts_voice", "edge_sunhi")
-        if tts_voice not in VALID_VOICES:
-            tts_voice = "edge_sunhi"
+        tts_voice = resolve_voice(guild_settings, str(message.author.id))
 
         meta = {
             "guild_name": message.guild.name if message.guild else None,
@@ -666,14 +516,8 @@ async def _generate_tts_audio(
                 future.set_result(None)
                 return
 
-            # CosyVoice3 시도 → 실패 시 Edge TTS 폴백
-            try:
-                tts_service = await get_tts_service(tts_voice)
-                audio_path = await tts_service.text_to_speech(text=text_to_read, **meta)
-            except Exception as e:
-                logger.warning(f"CosyVoice3 실패, Edge TTS 폴백: {e}")
-                edge_service = await get_edge_tts_service(tts_voice)
-                audio_path = await edge_service.text_to_speech(text=text_to_read, **meta)
+            tts_service = await get_tts_service(tts_voice)
+            audio_path = await tts_service.text_to_speech(text=text_to_read, **meta)
 
         if audio_path:
             audio_path = await convert_to_discord_pcm(audio_path)
@@ -738,38 +582,28 @@ async def handle_tts_message(message: discord.Message):
     except Exception as e:
         logger.warning("tts blocklist 체크 실패: %s", e)
 
-    # 크레딧 차감 (TTS 길이 기반, 10초당 -1).
-    # Edge TTS(기본 음성)는 무료 — 캐릭터 보이스(debi/marlene)만 차감.
-    # 한국어 ~3 chars/sec → len/3.0 ≈ 추정 초.
-    user_id = str(message.author.id)
-    user_voices = guild_settings.get("user_voices", {})
-    tts_voice = user_voices.get(user_id) or guild_settings.get("tts_voice", "edge_sunhi")
-    if tts_voice not in VALID_VOICES:
-        tts_voice = "edge_sunhi"
-
-    if not tts_voice.startswith("edge_"):
-        try:
-            from run.services import credits as credits_service
-            est_seconds = min(60.0, max(1.0, len(message.content) / 3.0))
-            charge = await asyncio.to_thread(
-                credits_service.debit_for_tts, message.author.id, est_seconds, 'tts',
-            )
-            # 크레딧 부족(insufficient)만 차단. 저장소 장애 등 시스템 문제는 무료 통과.
-            if not charge.get('ok') and charge.get('reason') == 'insufficient':
-                try:
-                    await message.channel.send(
-                        f"{message.author.mention} TTS 크레딧 부족 "
-                        f"(필요 {charge.get('needed', 0)} · 보유 {charge.get('balance', 0)}).\n"
-                        f"기본 음성(SunHi/InJoon/Hyunsu)은 무료예요. "
-                        f"매일 출석체크 +10 (연속 3일 +30 · 7일 +100) → https://debimarlene.com",
-                        delete_after=12,
-                    )
-                except Exception:
-                    pass
-                return
-        except Exception as e:
-            # 크레딧 시스템 장애가 TTS 자체를 막지 않게 — 안전 fallback (무료 처리).
-            logger.warning(f"TTS 크레딧 차감 실패 (무료 진행): {e}")
+    # 크레딧 차감 (TTS 길이 기반, 10초당 -1). 한국어 ~3 chars/sec → len/3.0 ≈ 추정 초.
+    try:
+        from run.services import credits as credits_service
+        est_seconds = min(60.0, max(1.0, len(message.content) / 3.0))
+        charge = await asyncio.to_thread(
+            credits_service.debit_for_tts, message.author.id, est_seconds, 'tts',
+        )
+        # 크레딧 부족(insufficient)만 차단. 저장소 장애 등 시스템 문제는 무료 통과.
+        if not charge.get('ok') and charge.get('reason') == 'insufficient':
+            try:
+                await message.channel.send(
+                    f"{message.author.mention} TTS 크레딧 부족 "
+                    f"(필요 {charge.get('needed', 0)} · 보유 {charge.get('balance', 0)}).\n"
+                    f"매일 출석체크 +10 (연속 3일 +30 · 7일 +100) → https://debimarlene.com",
+                    delete_after=12,
+                )
+            except Exception:
+                pass
+            return
+    except Exception as e:
+        # 크레딧 시스템 장애가 TTS 자체를 막지 않게 — 안전 fallback (무료 처리).
+        logger.warning(f"TTS 크레딧 차감 실패 (무료 진행): {e}")
 
     print(f"[TTS] {message.author.name}: {message.content[:30]}", flush=True)
 

@@ -28,6 +28,13 @@ servers_bp = Blueprint('servers', __name__)
 # 토큰 교체 시 한 군데만 고치면 되고, 과거 중복 변수가 stale 해서 /users/@me/guilds
 # 가 401 을 내고 서버 목록이 전부 회색 처리되던 회귀도 근본 차단.
 DISCORD_TOKEN = os.getenv('DISCORD_TOKEN')
+
+TTS_VOICES = ('debi', 'marlene')
+
+
+def _tts_voice(voice):
+    """걷어낸 목소리(edge_*·alex)가 저장돼 있으면 봇과 같이 데비로 본다."""
+    return voice if voice in TTS_VOICES else 'debi'
 DISCORD_CLIENT_ID = os.getenv('DISCORD_CLIENT_ID')
 # 솔로봇 초대 URL 생성 + guild 멤버 확인용 (client_id == bot user id).
 # 메인 봇 토큰으로 /guilds/{gid}/members/{solo_client_id} 를 조회해 소속 여부 판단.
@@ -91,7 +98,6 @@ def get_guild_features(guild_id):
     announcement_channel_id = guild_settings.get('ANNOUNCEMENT_CHANNEL_ID')
     chat_channel_id = guild_settings.get('CHAT_CHANNEL_ID')
     tts_channel_id = guild_settings.get('tts_channel_id')
-    tts_voice = guild_settings.get('tts_voice', 'edge_sunhi')
 
     # 기본값과 병합 (봇에서 설정한 채널이 있으면 enabled: True)
     default_features = {
@@ -108,8 +114,8 @@ def get_guild_features(guild_id):
         'tts': {
             'enabled': bool(tts_channel_id),
             'channelId': tts_channel_id,
-            'character': guild_settings.get('tts_voice', 'edge_sunhi'),
-            'userVoices': guild_settings.get('user_voices', {})
+            'character': _tts_voice(guild_settings.get('tts_voice')),
+            'userVoices': {u: v for u, v in guild_settings.get('user_voices', {}).items() if v in TTS_VOICES}
         },
         'autoresponse': {'enabled': False, 'rules': []},
         'filter': {'enabled': False, 'action': 'delete', 'words': []},
@@ -184,7 +190,7 @@ def save_guild_features(guild_id, features):
 
     # TTS 서버 기본 목소리
     if 'tts' in features:
-        if features['tts'].get('character'):
+        if features['tts'].get('character') in TTS_VOICES:
             settings['guilds'][guild_id_str]['tts_voice'] = features['tts']['character']
         # 유저별 목소리
         if 'userVoices' in features['tts']:
@@ -457,7 +463,7 @@ def get_server_members(guild_id):
     settings = load_gcs_settings()
     guild_settings = settings.get('guilds', {}).get(str(guild_id), {})
     user_voices = guild_settings.get('user_voices', {})
-    server_default = guild_settings.get('tts_voice', 'edge_sunhi')
+    server_default = _tts_voice(guild_settings.get('tts_voice'))
 
     members = []
     for m in members_data:
@@ -470,7 +476,7 @@ def get_server_members(guild_id):
             'username': user.get('username', ''),
             'displayName': m.get('nick') or user.get('global_name') or user.get('username', ''),
             'avatar': user.get('avatar'),
-            'voice': user_voices.get(user_id, None),
+            'voice': user_voices.get(user_id) if user_voices.get(user_id) in TTS_VOICES else None,
         })
 
     return jsonify({
@@ -495,7 +501,7 @@ def update_member_voice(guild_id, user_id):
     if 'user_voices' not in settings['guilds'][guild_id_str]:
         settings['guilds'][guild_id_str]['user_voices'] = {}
 
-    if voice and voice in ['debi', 'marlene']:
+    if voice in TTS_VOICES:
         settings['guilds'][guild_id_str]['user_voices'][user_id] = voice
     else:
         settings['guilds'][guild_id_str]['user_voices'].pop(user_id, None)

@@ -221,7 +221,7 @@ export default function Docs() {
             </h2>
             <p className="text-lg text-discord-muted leading-relaxed">
               채팅을 치면 봇이 음성으로 읽어주는 TTS 기능을 제공합니다.
-              데비, 마를렌, 알렉스의 AI 음성과 Edge TTS 음성을 선택할 수 있어요.
+              데비와 마를렌의 AI 음성 중에서 고를 수 있어요.
             </p>
           </div>
           <div className="space-y-6">
@@ -232,7 +232,7 @@ export default function Docs() {
             </div>
             <div>
               <h3 className="text-xl font-bold text-white mb-3">2. 목소리 & 채널 설정</h3>
-              <p className="text-discord-muted mb-3">입장 후 나타나는 UI에서 목소리 변경, 읽을 채널 설정을 할 수 있습니다. AI 음성(데비/마를렌/알렉스)과 Edge TTS 음성(SunHi/InJoon/Hyunsu)을 선택할 수 있어요.</p>
+              <p className="text-discord-muted mb-3">입장 후 나타나는 UI에서 목소리 변경, 읽을 채널 설정을 할 수 있습니다. 목소리는 데비와 마를렌 중에서 고를 수 있어요.</p>
               <TerminalBlock command="/tts" output="[TTS 입장] 음성 채널에 입장했어요! 목소리와 채널을 UI에서 설정하세요." />
             </div>
 

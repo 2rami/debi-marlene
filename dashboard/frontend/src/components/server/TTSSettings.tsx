@@ -35,16 +35,13 @@ interface Props {
 }
 
 const VOICES = [
-  { id: 'edge_sunhi', name: 'SunHi', description: 'Edge TTS (여성)', borderActive: 'border-emerald-500', bgActive: 'bg-emerald-500/10' },
-  { id: 'edge_injoon', name: 'InJoon', description: 'Edge TTS (남성)', borderActive: 'border-emerald-500', bgActive: 'bg-emerald-500/10' },
-  { id: 'edge_hyunsu', name: 'Hyunsu', description: 'Edge TTS (남성, 다국어)', borderActive: 'border-emerald-500', bgActive: 'bg-emerald-500/10' },
-  { id: 'debi', name: '데비', description: 'AI 음성 (서버 준비 필요)', borderActive: 'border-debi-primary', bgActive: 'bg-debi-primary/10' },
-  { id: 'marlene', name: '마를렌', description: 'AI 음성 (서버 준비 필요)', borderActive: 'border-marlene-primary', bgActive: 'bg-marlene-primary/10' },
+  { id: 'debi', name: '데비', description: 'AI 음성', borderActive: 'border-debi-primary', bgActive: 'bg-debi-primary/10' },
+  { id: 'marlene', name: '마를렌', description: 'AI 음성', borderActive: 'border-marlene-primary', bgActive: 'bg-marlene-primary/10' },
 ]
 
 export default function TTSSettings({ features, channels, saving, guildId, onSave }: Props) {
   const [members, setMembers] = useState<Member[]>([])
-  const [, setServerDefault] = useState('edge_sunhi')
+  const [, setServerDefault] = useState('debi')
   const [loadingMembers, setLoadingMembers] = useState(false)
   const [search, setSearch] = useState('')
   const [updatingMember, setUpdatingMember] = useState<string | null>(null)
@@ -118,7 +115,7 @@ export default function TTSSettings({ features, channels, saving, guildId, onSav
         <div className="p-4 bg-discord-dark rounded-lg">
           <label className="block font-medium text-white mb-3">서버 기본 목소리</label>
           <p className="text-xs text-discord-muted mb-3">개인 설정이 없는 멤버에게 적용되는 기본 목소리입니다.</p>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             {VOICES.map(v => (
               <button
                 key={v.id}

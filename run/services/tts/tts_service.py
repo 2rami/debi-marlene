@@ -4,12 +4,8 @@ TTS 서비스
 데비&마를렌 음성으로 TTS를 제공합니다.
 
 엔진 종류:
-- cosyvoice3: CosyVoice3 파인튜닝 모델 (Modal Serverless, 24kHz)
-- fish: Fish-Speech OpenAudio S1-mini (빠름 + 고품질)
-- modal: Modal Serverless Qwen3-TTS (Flash Attention)
-- sovits: GPT-SoVITS v2Pro 파인튜닝 모델 (Modal Serverless)
-- qwen3_api: Qwen3-TTS FastAPI 서버 (로컬)
-- qwen3: Qwen3-TTS 로컬 모델
+- local: 미니에 상주하는 Qwen3-TTS 파인튜닝판 (데비·마를렌)
+- gcloud: Google Cloud TTS
 """
 
 import os
@@ -27,17 +23,9 @@ TTS_CACHE_DIR = os.environ.get("TTS_CACHE_DIR", "/tmp/tts_cache")
 # 캐시 최대 개수 (초과 시 오래된 것부터 삭제)
 TTS_CACHE_MAX = int(os.environ.get("TTS_CACHE_MAX", "2000"))
 
-# 환경변수로 TTS 엔진 선택 (modal / qwen3_api / qwen3)
-TTS_ENGINE = os.environ.get("TTS_ENGINE", "modal")
-
 
 class TTSService:
-    """
-    TTS 엔진 클래스
-
-    Qwen3-TTS를 사용합니다.
-    환경변수 TTS_ENGINE으로 선택 (fish / modal / sovits / qwen3_api / qwen3)
-    """
+    """TTS 엔진 클래스 (local / gcloud)."""
 
     def __init__(
         self,
@@ -55,13 +43,13 @@ class TTSService:
             config_path: 설정 파일 경로 (사용 안 함, 하위 호환용)
             default_model: 언어 코드 (기본값: 'ko')
             speaker: 화자 이름 (debi, marlene)
-            engine: TTS 엔진 (fish / modal / sovits / qwen3_api / qwen3)
+            engine: TTS 엔진 (local / gcloud)
         """
         self.language = default_model
         self.temp_dir = "/tmp/tts_audio"
         self.cache_dir = TTS_CACHE_DIR
         self.speaker = speaker or "debi"
-        self.engine = engine or TTS_ENGINE
+        self.engine = engine or "local"
         self.tts_backend = None
 
         os.makedirs(self.temp_dir, exist_ok=True)
@@ -79,48 +67,13 @@ class TTSService:
             self.tts_backend = GCloudTTSClient()
             await self.tts_backend.initialize()
             logger.info("Google Cloud TTS 클라이언트 초기화 완료")
-        elif self.engine == "edge":
-            # Edge TTS (Microsoft, 무료, 빠름)
-            from .edge_tts_client import EdgeTTSClient
-            self.tts_backend = EdgeTTSClient()
+        elif self.engine == "local":
+            from .local_tts_client import LocalTTSClient
+            self.tts_backend = LocalTTSClient()
             await self.tts_backend.initialize()
-            logger.info("Edge TTS 클라이언트 초기화 완료")
-        elif self.engine == "cosyvoice3":
-            # CosyVoice3 파인튜닝 모델 (Modal Serverless)
-            from .cosyvoice3_client import CosyVoice3Client
-            self.tts_backend = CosyVoice3Client()
-            await self.tts_backend.initialize()
-            logger.info("CosyVoice3 클라이언트 초기화 완료")
-        elif self.engine == "fish":
-            # Fish-Speech OpenAudio S1-mini (zero-shot, 빠름)
-            from .fish_tts_client import FishTTSClient
-            self.tts_backend = FishTTSClient()
-            await self.tts_backend.initialize()
-            logger.info("Fish-TTS 클라이언트 초기화 완료")
-        elif self.engine == "modal":
-            # Modal Serverless Qwen3-TTS
-            from .modal_tts_client import ModalTTSClient
-            self.tts_backend = ModalTTSClient()
-            await self.tts_backend.initialize()
-            logger.info("Modal TTS 클라이언트 초기화 완료")
-        elif self.engine == "sovits":
-            # GPT-SoVITS v2Pro (Modal Serverless)
-            from .sovits_tts_client import SoVITSTTSClient
-            self.tts_backend = SoVITSTTSClient()
-            await self.tts_backend.initialize()
-            logger.info("SoVITS TTS 클라이언트 초기화 완료")
-        elif self.engine == "qwen3_api":
-            # 로컬 API 서버 사용
-            from .qwen3_tts_client import Qwen3TTSClient
-            self.tts_backend = Qwen3TTSClient()
-            await self.tts_backend.initialize()
-            logger.info("Qwen3-TTS API 클라이언트 초기화 완료")
+            logger.info("로컬 TTS 클라이언트 초기화 완료")
         else:
-            # 로컬 모델 직접 로드
-            from .qwen3_tts_service import Qwen3TTSService
-            self.tts_backend = Qwen3TTSService()
-            await self.tts_backend.initialize()
-            logger.info("Qwen3-TTS 로컬 모델 초기화 완료")
+            raise ValueError(f"알 수 없는 TTS 엔진: {self.engine}")
 
     async def text_to_speech(
         self,
@@ -182,42 +135,6 @@ class TTSService:
             logger.warning(f"TTS 캐시 저장 실패 (무시): {e}")
 
         return pcm_path
-
-    async def text_to_speech_streaming(
-        self,
-        text: str,
-        guild_name: Optional[str] = None,
-        channel_name: Optional[str] = None,
-        user_name: Optional[str] = None,
-    ):
-        """
-        스트리밍 TTS - 오디오 청크 파일 경로를 yield.
-        Modal 엔진에서만 사용 가능. 다른 엔진은 전체 생성 후 단일 yield.
-        """
-        if not self.tts_backend:
-            raise RuntimeError("TTS 서비스가 초기화되지 않았습니다.")
-
-        processed_text = preprocess_text_for_tts(text)
-
-        # Modal / CosyVoice3 클라이언트 스트리밍 지원
-        if self.engine in ("modal", "cosyvoice3") and hasattr(self.tts_backend, "text_to_speech_streaming"):
-            async for audio_path in self.tts_backend.text_to_speech_streaming(
-                text=processed_text,
-                speaker=self.speaker,
-                guild_name=guild_name,
-                channel_name=channel_name,
-                user_name=user_name,
-            ):
-                yield audio_path
-        else:
-            # 다른 엔진: 전체 생성 후 단일 yield (fallback)
-            audio_path = await self.text_to_speech(
-                text=text,
-                guild_name=guild_name,
-                channel_name=channel_name,
-                user_name=user_name,
-            )
-            yield audio_path
 
     def _evict_cache_if_needed(self):
         """캐시 파일이 최대 개수를 초과하면 오래된 것부터 삭제"""

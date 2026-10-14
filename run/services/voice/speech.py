@@ -1,5 +1,6 @@
 """받아쓰기(Qwen3-ASR)와 캐릭터 목소리 합성(Qwen3-TTS 파인튜닝판) 서버 호출."""
 
+import asyncio
 from typing import AsyncIterator
 
 import aiohttp
@@ -26,6 +27,16 @@ async def transcribe(http: aiohttp.ClientSession, wav16k: bytes) -> str:
         if r.status != 200:
             raise RuntimeError(f"ASR {r.status} {(await r.text())[:200]}")
         return ((await r.json()).get("text") or "").strip()
+
+
+async def warm(http: aiohttp.ClientSession) -> None:
+    """두 서버는 쉬면 모델을 내린다 — 실시간 대화를 켤 때 미리 올려 첫 턴이 로딩(최대 9초)을 기다리지 않게."""
+    async def post(url: str) -> None:
+        async with http.post(url, timeout=aiohttp.ClientTimeout(total=60)) as r:
+            await r.read()
+
+    urls = {f"{config.asr_url()}/warm"} | {f"{config.tts_url(s)}/warm" for s in TTS_VOICE}
+    await asyncio.gather(*(post(u) for u in urls), return_exceptions=True)
 
 
 async def synthesize(http: aiohttp.ClientSession, speaker: str, text: str,

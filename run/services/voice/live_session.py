@@ -95,8 +95,10 @@ class LiveSession:
         self.history: deque = deque(maxlen=HISTORY_MESSAGES)
         self.revision = 0
         self._turn: Optional[asyncio.Task] = None
+        self._warm = asyncio.create_task(speech.warm(self.http))
 
     async def close(self) -> None:
+        self._warm.cancel()
         self._cancel_turn()
         await self.http.close()
 

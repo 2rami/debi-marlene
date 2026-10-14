@@ -7,11 +7,14 @@ OpenAI 형식 `/v1/audio/transcriptions` 만 받는다.
 """
 
 import asyncio
+import gc
 import io
 import logging
 import os
+import time
 import wave
 
+import mlx.core as mx
 import numpy as np
 from aiohttp import web
 from mlx_audio.stt.utils import load_model
@@ -20,13 +23,30 @@ MODEL = os.getenv("VOICE_ASR_MODEL", "mlx-community/Qwen3-ASR-0.6B-8bit")
 HOST = os.getenv("VOICE_ASR_HOST", "127.0.0.1")
 PORT = int(os.getenv("VOICE_ASR_PORT", "18093"))
 LANGUAGES = {"ko": "Korean", "en": "English", "ja": "Japanese", "zh": "Chinese"}
+# 실시간 대화를 켠 동안만 쓰여 대부분의 시간 쉰다 — 쉬는 1.1GB 를 들고 있지 않고 부를 때 다시 올린다.
+IDLE_UNLOAD_SEC = int(os.getenv("VOICE_ASR_IDLE_SEC", "600"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("asr")
 
-model = load_model(MODEL)
-# MLX 모델은 동시 호출에 안전하지 않다 — 발화가 겹쳐도 한 번에 하나씩 받아쓴다.
+model = None
+last_used = 0.0
+# MLX 모델은 동시 호출에 안전하지 않다 — 발화가 겹쳐도 한 번에 하나씩 받아쓴다. 올리고 내리는 것도 이 안에서.
 lock = asyncio.Lock()
+
+
+def load() -> None:
+    global model
+    model = load_model(MODEL)
+    transcribe(np.zeros(16000, dtype=np.float32), "Korean", [])
+    log.info("loaded %s", MODEL)
+
+
+async def ensure_loaded() -> None:
+    global last_used
+    if model is None:
+        await asyncio.to_thread(load)
+    last_used = time.monotonic()
 
 
 def to_float32(wav_bytes: bytes) -> np.ndarray:
@@ -53,19 +73,45 @@ async def handle_transcribe(request: web.Request) -> web.Response:
     language = LANGUAGES.get(str(form.get("language", "ko")), "Korean")
     hotwords = [w.strip() for w in str(form.get("prompt", "")).split(",") if w.strip()]
     async with lock:
+        await ensure_loaded()
         text = await asyncio.to_thread(transcribe, audio, language, hotwords)
     return web.json_response({"text": text})
 
 
+async def handle_warm(_: web.Request) -> web.Response:
+    """실시간 대화를 켤 때 봇이 부른다 — 첫 발화가 모델 올리기를 기다리지 않게."""
+    async with lock:
+        await ensure_loaded()
+    return web.json_response({"loaded": True})
+
+
 async def handle_health(_: web.Request) -> web.Response:
-    return web.json_response({"model": MODEL})
+    return web.json_response({"model": MODEL, "loaded": model is not None})
+
+
+async def reaper(app: web.Application):
+    async def sweep() -> None:
+        global model
+        while True:
+            await asyncio.sleep(60)
+            async with lock:
+                if model is not None and time.monotonic() - last_used > IDLE_UNLOAD_SEC:
+                    model = None
+                    gc.collect()
+                    mx.clear_cache()
+                    log.info("unloaded (idle %ds)", IDLE_UNLOAD_SEC)
+
+    task = asyncio.create_task(sweep())
+    yield
+    task.cancel()
 
 
 def main() -> None:
-    transcribe(np.zeros(16000, dtype=np.float32), "Korean", [])
-    log.info("ready %s on %s:%d", MODEL, HOST, PORT)
+    log.info("ready %s on %s:%d (모델은 첫 요청에 올린다)", MODEL, HOST, PORT)
     app = web.Application(client_max_size=20 * 1024 * 1024)
-    app.add_routes([web.post("/v1/audio/transcriptions", handle_transcribe), web.get("/health", handle_health)])
+    app.cleanup_ctx.append(reaper)
+    app.add_routes([web.post("/v1/audio/transcriptions", handle_transcribe), web.post("/warm", handle_warm),
+                    web.get("/health", handle_health)])
     web.run_app(app, host=HOST, port=PORT, print=None)
 
 

@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { topupApi, TopupPackage } from '../../lib/topup'
 import Header from '../../components/common/Header'
 import { useTheme } from '../../contexts/ThemeContext'
 import { FadeIn, QA, Section } from '../../components/guide/GuideElements'
@@ -8,6 +10,12 @@ import { FadeIn, QA, Section } from '../../components/guide/GuideElements'
  */
 export default function GuideCredits() {
   const { isDark } = useTheme()
+  const [packages, setPackages] = useState<TopupPackage[]>([])
+  const [available, setAvailable] = useState(false)
+  const [priceFailed, setPriceFailed] = useState(false)
+  useEffect(() => {
+    topupApi.packages().then(r => { setPackages(r.packages); setAvailable(r.available) }).catch(() => setPriceFailed(true))
+  }, [])
 
   return (
     <div className={`min-h-screen font-body transition-colors duration-500 ${isDark ? 'bg-discord-darkest text-white' : 'bg-[#f8fcfd] text-gray-800'}`}>
@@ -59,19 +67,26 @@ export default function GuideCredits() {
             <QA q="출석 말고 다른 방법도 있나요?" delay={0.05}>
               <p>
                 출석 외에도 크레딧을 모을 수 있는 방법이 있습니다.
-                서버 차원의 <strong>기부</strong>로 크레딧을 주고받는 것도 가능합니다. 그리고 가장 확실한 방법은 대시보드에서의 직접 <strong>충전</strong>입니다.
+                개인 크레딧을 서버 공동 지갑에 <strong>기부</strong>하여 그 서버의 봇 기능을 함께 사용할 수도 있습니다. 크레딧은 현금이나 다른 재화로 출금·환전할 수 없습니다. 그리고 가장 확실한 방법은 대시보드에서의 직접 <strong>충전</strong>입니다.
                 출석으로 천천히 모으는 길과, 충전으로 한 번에 채우는 길을 상황에 맞게 섞어 쓰면 됩니다.
               </p>
             </QA>
             <QA q="충전하면 보너스가 붙는다던데 얼마나 더 주나요?" delay={0.1}>
               <p>
-                충전 금액이 클수록 보너스 비율이 점점 커지는 점증 구조입니다.
-                <strong>1,000원 → 100크레딧</strong>, <strong>5,000원 → 600크레딧(+20%)</strong>,
-                <strong>10,000원 → 1,300크레딧(+30%)</strong>, <strong>30,000원 → 4,500크레딧(+50%)</strong>로 단가가 유리해집니다.
-                자주, 길게 대화할 계획이라면 큰 단위로 한 번에 충전하는 쪽이 같은 돈으로 더 많은 크레딧을 얻는 방법입니다.
-                반대로 가끔만 쓴다면 작은 단위로 채워도 부담이 없습니다.
+                충전 상품은 정해진 금액과 지급 크레딧을 확인한 뒤 선택할 수 있습니다.
               </p>
             </QA>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2" aria-label="충전 상품">
+              {packages.map(p => (
+                <div key={p.id} className={`rounded-xl border p-4 ${isDark ? 'border-white/10 bg-white/5' : 'border-gray-200 bg-white'}`}>
+                  <p className="font-semibold">{p.credits.toLocaleString()} 크레딧 {p.bonus > 0 && <span className="text-sm text-[#34a853]">(+{p.bonus}%)</span>}</p>
+                  <p className="text-lg font-bold mt-1">{p.krw.toLocaleString()}원</p>
+                  <p className="text-xs mt-2 opacity-70">{available ? '카드 결제' : '판매 준비 중'}</p>
+                </div>
+              ))}
+              {!packages.length && <p className="text-sm opacity-70">{priceFailed ? '상품 정보를 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.' : '상품 정보 확인 중'}</p>}
+            </div>
+
           </Section>
 
           <Section title="쓰기 · 충전 · 환불" color="#34a853" delay={0.2}>
@@ -99,7 +114,7 @@ export default function GuideCredits() {
             <QA q="충전한 크레딧을 환불받을 수 있나요?" delay={0.15}>
               <p>
                 결제일로부터 <strong>7일 이내</strong>이고, 충전한 크레딧을 <strong>아직 한 번도 사용하지 않은 경우</strong>에 한해 환불이 가능합니다.
-                대화나 TTS로 일부라도 사용한 충전분은 환불 대상에서 제외됩니다. 출석·기부로 받은 무상 크레딧은 환불 대상이 아닙니다.
+                미사용 충전 건의 환불은 원래 결제수단으로 이루어집니다. 사용한 충전분은 환불 대상에서 제외될 수 있으며, 법령상 보장된 환불 권리를 제한하지 않습니다. 무상 크레딧은 환불 대상이 아닙니다.
                 환불이 필요하면 결제 정보와 함께 <a href="mailto:goenho0613@gmail.com" className="text-[#34a853] underline">goenho0613@gmail.com</a>으로 문의해 주세요.
               </p>
             </QA>

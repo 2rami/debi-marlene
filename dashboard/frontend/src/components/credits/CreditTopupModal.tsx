@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { loadTossPayments } from '@tosspayments/tosspayments-sdk'
 import { useAuth } from '../../contexts/AuthContext'
-import { topupApi, TopupPackage, PaymentProvider } from '../../lib/topup'
+import { topupApi, TopupPackage, PaymentProvider, MerchantInfo } from '../../lib/topup'
 import { trackEvent } from '../../lib/analytics'
 import CreditIcon from './CreditIcon'
+import { MerchantDetails } from './MerchantDisclosure'
 
 const CLIENT_KEY = import.meta.env.VITE_TOSS_CLIENT_KEY || ''
 
@@ -14,6 +15,7 @@ interface Props {
 
 export default function CreditTopupModal({ isOpen, onClose }: Props) {
   const { user } = useAuth()
+  const [merchant, setMerchant] = useState<MerchantInfo | null>(null)
   const [packages, setPackages] = useState<TopupPackage[]>([])
   const [available, setAvailable] = useState(false)
   const [provider, setProvider] = useState<PaymentProvider>('portone')
@@ -34,11 +36,13 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
     setError(null)
     setSelected(null)
     setAvailable(false)
+    setMerchant(null)
     setName('')
     setPhone('')
     setEmail(user?.email || '')
     topupApi.packages().then(result => {
       setPackages(result.packages)
+      setMerchant(result.merchant)
       setAvailable(result.available)
       setProvider(result.provider)
     }).catch(() => { setPackages([]); setAvailable(false) })
@@ -173,6 +177,7 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
         <p className="mt-3 text-[11px] text-gray-500 text-center leading-relaxed">
           {provider === 'portone' ? '카드 결제 · 포트원 결제창' : '카드 결제 · 토스페이먼츠 결제창'}
         </p>
+        {merchant && <div className="mt-4 border-t border-white/10 pt-3 text-gray-400"><MerchantDetails merchant={merchant} /></div>}
       </div>
     </div>
   )

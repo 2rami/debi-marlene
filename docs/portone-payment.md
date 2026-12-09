@@ -18,9 +18,17 @@ PORTONE_STORE_ID=
 PORTONE_CHANNEL_KEY=
 PORTONE_CHANNEL_TYPE=TEST
 PORTONE_API_SECRET=
+MERCHANT_DISCLOSURE_ENABLED=0
+MERCHANT_BUSINESS_NAME=
+MERCHANT_BUSINESS_NUMBER=
+MERCHANT_REPRESENTATIVE=
+MERCHANT_BUSINESS_ADDRESS=
+MERCHANT_BUSINESS_PHONE=
+MERCHANT_SUPPORT_EMAIL=
+MERCHANT_COMMERCE_NUMBER=
 ```
 
-테스트 채널은 `FLASK_ENV=development`에서만 사용할 수 있다. 운영에서는 라이브 채널과 API 시크릿이 있어야 하며, 위 사전 조건을 충족한 후 `PORTONE_CHANNEL_TYPE=LIVE`와 `CREDIT_TOPUP_ENABLED=1`로 명시적으로 개방한다. 주문은 운영 DB에서 테스트하지 않는다. 웹훅 URL은 `https://debimarlene.com/api/credits/topup/portone/webhook`이다. 서버는 웹훅의 결제 ID로 포트원 API를 재조회해 주문의 가격, 스토어, 채널, 환경, 결제 완료 상태를 대조한다.
+테스트 채널은 `FLASK_ENV=development`에서만 사용할 수 있다. 운영에서는 라이브 채널과 API 시크릿이 있어야 하며, 위 사전 조건을 충족한 후 `PORTONE_CHANNEL_TYPE=LIVE`와 `CREDIT_TOPUP_ENABLED=1`로 명시적으로 개방한다. 사업자등록증과 일치하는 공개용 판매자 정보를 입력·검토하고 `MERCHANT_DISCLOSURE_ENABLED=1`로 공개해야 신규 라이브 주문을 열 수 있다. 대표자 신분증·계좌 정보는 이 공개 설정에 포함하지 않는다. [심사 필수 구축요건](https://help.portone.io/content/requirements)을 참고한다. 주문은 운영 DB에서 테스트하지 않는다. 웹훅 URL은 `https://debimarlene.com/api/credits/topup/portone/webhook`이다. 서버는 웹훅의 결제 ID로 포트원 API를 재조회해 주문의 가격, 스토어, 채널, 환경, 결제 완료 상태를 대조한다.
 
 - [V2 결제창 연동](https://developers.portone.io/opi/ko/integration/start/v2/checkout)
 - [KG이니시스 V2 채널 연동](https://developers.portone.io/opi/ko/integration/pg/v2/inicis-v2)
@@ -44,4 +52,19 @@ python -m unittest discover -s tests -p test_relaunch.py -v
 npm --prefix dashboard/frontend run build:noprerender
 ```
 
-실제 결제창과 테스트 채널의 종단 간 연동 검증은 별도 테스트 키 발급 후 진행한다.
+실제 결제창과 테스트 채널의 종단 간 연동 검증은 별도 테스트 키 발급 후 진행한다. [KG이니시스 테스트 채널](https://help.portone.io/content/inicis)은 일반결제용 INIpayTest를 사용한다. 테스트 카드 결제라도 실제 출금 후 자동 취소될 수 있으므로 실제 승인 단계는 카드 소유자의 별도 확인을 받고 진행한다.
+
+## PG 상담 요청 초안 (발송 전)
+
+제목: 디스코드 AI 기능 크레딧 충전 가맹점 가입 및 무고정비 조건 문의
+
+안녕하세요. https://debimarlene.com 에서 디스코드 봇의 AI 대화 및 TTS 기능을 운영하고 있습니다. 봇 기능 이용량에 사용하는 크레딧 충전(1,000원에 100크레딧, 5,000원에 600크레딧)의 카드 결제 연동을 준비하고 있습니다. 결제된 크레딧은 서비스 내 AI 기능에만 사용되며 현금 출금이나 환전은 지원하지 않습니다. 개인 지갑에서 서버 공동 지갑으로 크레딧을 기부할 수 있습니다. 결제일로부터 7일 이내의 미사용 충전 건에 대해 원 결제수단으로 환불을 요청할 수 있도록 구현하고 있습니다.
+
+아래 조건을 확인 부탁드립니다.
+
+1. KG이니시스의 크레딧 충전 형태 서비스 심사 가능 여부와 필요한 서류, 양도·공동 지갑 및 이용 기간에 대한 조건
+2. 가입비, 연관리비, 월 최소 이용료, 휴면비, 보증보험료를 포함한 고정 비용이 0원인 계약 가능 여부
+3. 실제 카드 결제 발생 시 수수료, 부가세 및 정산 주기
+4. 가입 신청 이후 PG사 및 카드사 심사 절차와 통신판매업 신고번호 관련 조건
+
+감사합니다.

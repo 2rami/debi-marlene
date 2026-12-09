@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && node patch-sw.cjs && node scripts/prerender.cjs",
-    "build:noprerender": "tsc && vite build && node patch-sw.cjs",
+    "build": "tsc && vite build && node patch-sw.cjs && node scripts/prerender.cjs && node scripts/payment-pages.cjs",
+    "build:noprerender": "tsc && vite build && node patch-sw.cjs && node scripts/payment-pages.cjs",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -15,6 +15,16 @@ export interface TopupPackage {
   bonus: number
 }
 
+export interface MerchantInfo {
+  name: string
+  registration: string
+  representative: string
+  address: string
+  phone: string
+  email?: string
+  commerce?: string
+}
+
 export type PaymentProvider = 'portone' | 'toss'
 
 interface CheckoutOrder {
@@ -45,7 +55,7 @@ export interface RefundResponse {
 
 export const topupApi = {
   packages: () =>
-    api.get<{ packages: TopupPackage[]; available: boolean; provider: PaymentProvider }>('/credits/topup/packages').then(r => r.data),
+    api.get<{ packages: TopupPackage[]; available: boolean; provider: PaymentProvider; merchant: MerchantInfo | null }>('/credits/topup/packages').then(r => r.data),
   checkout: (packageId: string) =>
     api.post<CheckoutResponse>('/credits/topup/checkout', { package_id: packageId }).then(r => r.data),
   confirm: (paymentKey: string, orderId: string) =>

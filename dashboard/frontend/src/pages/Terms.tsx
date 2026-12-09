@@ -49,7 +49,7 @@ export default function Terms() {
         <Section title="5. 결제 및 환불">
           <ul className="list-disc list-inside space-y-2">
             <li>결제는 포트원 및 계약된 외부 결제 대행사를 통해 처리되며, 개발자는 카드 번호 등 결제 수단 정보를 직접 보관하지 않습니다.</li>
-            <li>결제 취소 및 환불은 관련 법령 및 소비자 보호 정책에 따라 처리됩니다. 이미 사용한 크레딧에 해당하는 금액은 환불 대상에서 제외될 수 있습니다.</li>
+            <li>결제일로부터 7일 이내에 사용하지 않은 충전 건은 원래 결제 수단으로 전액 환불을 요청할 수 있습니다. 사용한 충전분은 환불 대상에서 제외될 수 있으며, 법령상 보장된 청약철회·환불 권리를 제한하지 않습니다.</li>
             <li>환불 요청은 <code className="px-1.5 py-0.5 rounded bg-discord-dark text-debi-primary text-sm">/피드백</code> 명령어 또는 아래 문의처로 접수해 주시기 바랍니다.</li>
           </ul>
         </Section>

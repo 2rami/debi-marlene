@@ -42,6 +42,7 @@ export function getConsentStatus(): ConsentStatus {
 function shouldEnable(): boolean {
   if (!import.meta.env.PROD) return false
   if (typeof window === 'undefined') return false
+  if (window.location.pathname.startsWith('/payment/') || window.location.pathname.startsWith('/me/operations')) return false
   if (!getMeasurementId()) return false
   if (getConsentStatus() !== 'granted') return false
   return true

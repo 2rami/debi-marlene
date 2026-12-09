@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { AuthProvider } from './contexts/AuthContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import CookieConsent from './components/common/CookieConsent'
+import MerchantFooter from './components/credits/MerchantDisclosure'
 import { initGA, trackPageView } from './lib/analytics'
 import { pauseAds, removeAdSlots, resumeAds } from './lib/adsBlock'
 import CharacterSelect from './pages/CharacterSelect'
@@ -66,7 +67,7 @@ function ScrollToTop() {
 function GAPageTracker() {
   const { pathname, search } = useLocation()
   useEffect(() => {
-    if (!pathname.startsWith('/me/operations')) trackPageView(pathname + search)
+    if (!pathname.startsWith('/me/operations') && !pathname.startsWith('/payment/')) trackPageView(pathname + search)
   }, [pathname, search])
   return null
 }
@@ -76,7 +77,7 @@ function GAPageTracker() {
 function AdsRouteGate() {
   const { pathname } = useLocation()
   useEffect(() => {
-    const isAdFree = pathname.startsWith('/portfolio/') || pathname.startsWith('/me/operations') || pathname === '/chat'
+    const isAdFree = pathname.startsWith('/portfolio/') || pathname.startsWith('/me/operations') || pathname.startsWith('/payment/') || pathname === '/chat'
     if (!isAdFree) {
       resumeAds()
       return
@@ -97,7 +98,7 @@ function AdsRouteGate() {
 function GABootstrap() {
   const { pathname } = useLocation()
   useEffect(() => {
-    if (!pathname.startsWith('/me/operations')) initGA()
+    if (!pathname.startsWith('/me/operations') && !pathname.startsWith('/payment/')) initGA()
   }, [pathname])
   return null
 }
@@ -168,7 +169,8 @@ function App() {
 
           <Route path="*" element={<NotFound />} />
         </Routes>
-        {!pathname.startsWith('/me/operations') && <CookieConsent />}
+        {['/landing', '/dashboard', '/terms', '/privacy', '/about'].includes(pathname.replace(/\/$/, '')) || pathname.startsWith('/guide/') || pathname.startsWith('/payment/') || pathname.startsWith('/servers/') ? <MerchantFooter /> : null}
+        {!pathname.startsWith('/me/operations') && !pathname.startsWith('/payment/') && <CookieConsent />}
       </div>
     </AuthProvider>
     </ThemeProvider>

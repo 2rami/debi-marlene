@@ -25,7 +25,7 @@ from run.services.operations import report, gateway_summary
 class RelaunchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='relaunch-test-')
-        self.env = patch.dict(os.environ, {'STORE_CREATE': '1', 'CREDIT_TOPUP_ENABLED': '0', 'FLASK_ENV': 'production', 'TOSS_SECRET_KEY': '', 'CREDIT_PAYMENT_PROVIDER': 'toss'})
+        self.env = patch.dict(os.environ, {'STORE_CREATE': '1', 'CREDIT_TOPUP_ENABLED': '0', 'FLASK_ENV': 'production', 'TOSS_SECRET_KEY': '', 'CREDIT_PAYMENT_PROVIDER': 'toss', 'MERCHANT_DISCLOSURE_ENABLED': '0'})
         self.env.start()
         self.store = patch.multiple(store, DB_PATH=os.path.join(self.tmp.name, 'isolated.db'), _local=threading.local(), _schema_ready_pid=None)
         self.store.start()
@@ -115,6 +115,31 @@ class RelaunchTests(unittest.TestCase):
                 self.assertEqual(refunded.status_code, 200)
                 self.assertTrue(refunded.json['ok'])
             self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
+    def test_live_checkout_requires_reviewed_merchant_disclosure(self):
+        config = {
+            'CREDIT_PAYMENT_PROVIDER': 'portone', 'CREDIT_TOPUP_ENABLED': '1',
+            'PORTONE_STORE_ID': 'fixture-store', 'PORTONE_CHANNEL_KEY': 'fixture-channel',
+            'PORTONE_CHANNEL_TYPE': 'LIVE', 'PORTONE_API_SECRET': 'local-fixture',
+            'MERCHANT_BUSINESS_NAME': 'Fixture Merchant', 'MERCHANT_BUSINESS_NUMBER': 'fixture-registration',
+            'MERCHANT_REPRESENTATIVE': 'Fixture Owner', 'MERCHANT_BUSINESS_ADDRESS': 'Fixture Address',
+            'MERCHANT_BUSINESS_PHONE': 'fixture-contact', 'MERCHANT_SUPPORT_EMAIL': 'help@example.invalid',
+            'MERCHANT_COMMERCE_NUMBER': '',
+        }
+        with patch.dict(os.environ, config):
+            unavailable = self.client.get('/api/credits/topup/packages').json
+            self.assertFalse(unavailable['available'])
+            self.assertIsNone(unavailable['merchant'])
+            self.assertEqual(self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).status_code, 503)
+            with patch.dict(os.environ, {'MERCHANT_DISCLOSURE_ENABLED': '1'}):
+                available = self.client.get('/api/credits/topup/packages').json
+                self.assertTrue(available['available'])
+                self.assertEqual(available['merchant']['name'], 'Fixture Merchant')
+                self.assertNotIn('local-fixture', str(available))
+                with patch.dict(os.environ, {'MERCHANT_BUSINESS_ADDRESS': ''}):
+                    incomplete = self.client.get('/api/credits/topup/packages').json
+                    self.assertFalse(incomplete['available'])
+                    self.assertIsNone(incomplete['merchant'])
 
     def test_portone_checkout_confirmation_and_refund(self):
         config = {

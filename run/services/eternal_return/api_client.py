@@ -1070,7 +1070,11 @@ async def get_player_recent_games(nickname: str, season_id: int = None, game_mod
                         img_url = game_data.get_item_image_url(item_id)
                         if img_url:
                             # equipmentGrade 배열에서 등급 가져오기
-                            grade_num = equipment_grades[i] if i < len(equipment_grades) else 1
+                            # equipmentGrade 가 슬롯 번호를 키로 쓰는 dict 로 오면 빈 슬롯이 빠져 있다
+                            if isinstance(equipment_grades, dict):
+                                grade_num = equipment_grades.get(i, equipment_grades.get(str(i), 1))
+                            else:
+                                grade_num = equipment_grades[i] if i < len(equipment_grades) else 1
                             item_grade = grade_number_to_korean(grade_num)
                             
                             equipment_images.append({

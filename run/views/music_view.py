@@ -237,6 +237,14 @@ class AddSongModal(ui.Modal, title="곡 추가"):
             await interaction.followup.send(f"오류가 발생했어요: {str(e)}", ephemeral=True)
 
 
+async def _safe_defer(interaction: discord.Interaction) -> None:
+    # 봇이 잠깐 밀려 3초를 넘기면 토큰이 만료돼 10062 가 난다. 버튼 동작과 메시지 갱신은 그대로 이어간다
+    try:
+        await interaction.response.defer()
+    except discord.NotFound:
+        pass
+
+
 class _PlayerContainer(ui.Container):
     """플레이어 컨테이너 - 버튼 인터랙션 처리"""
 
@@ -265,24 +273,24 @@ class _PlayerContainer(ui.Container):
             if player.current:
                 player.queue.appendleft(player.current)
                 await player.skip()
-            await interaction.response.defer()
+            await _safe_defer(interaction)
 
         elif custom_id == "music_pause":
             if player.is_paused():
                 player.resume()
             else:
                 player.pause()
-            await interaction.response.defer()
+            await _safe_defer(interaction)
 
         elif custom_id == "music_skip":
             if player.current:
                 await player.skip()
-            await interaction.response.defer()
+            await _safe_defer(interaction)
             await asyncio.sleep(0.5)
 
         elif custom_id == "music_stop":
             stopped_song = await player.stop()
-            await interaction.response.defer()
+            await _safe_defer(interaction)
             # Stopped 상태로 뷰 업데이트
             view = MusicPlayerView(self.guild_id, stopped_song=stopped_song)
             try:

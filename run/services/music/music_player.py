@@ -117,7 +117,11 @@ class MusicPlayer:
                 break
 
             # 스트림 URL 갱신 (만료된 URL 사용 방지 - 항상 갱신)
-            new_url = await YouTubeExtractor.refresh_stream_url(self.current)
+            song = self.current
+            new_url = await YouTubeExtractor.refresh_stream_url(song)
+            # 갱신을 기다리는 사이 정지·퇴장으로 current 가 바뀌었으면 이 곡을 틀지 않는다. 상태 정리는 정지·퇴장 쪽이 이미 했다
+            if self.current is not song:
+                return
             if new_url:
                 self.current.stream_url = new_url
                 logger.info(f"[Music] 스트림 URL 갱신 완료: {self.current.title}")

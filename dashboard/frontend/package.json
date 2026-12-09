@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@portone/browser-sdk": "^0.2.2",
     "@tosspayments/tosspayments-sdk": "^2.7.0",
     "@types/three": "^0.184.1",
     "clsx": "^2.1.1",

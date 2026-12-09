@@ -17,7 +17,7 @@ from run.services import credits
 from run.services.patchnote_service import PatchNoteChecker
 from run.utils.usage_metrics import record
 from dashboard.backend.routes.credits import credits_bp
-from dashboard.backend.routes.credits_topup import credits_topup_bp
+from dashboard.backend.routes.credits_topup import credits_topup_bp, portone
 from dashboard.backend.routes.me import me_bp
 from run.services.operations import report, gateway_summary
 
@@ -25,7 +25,7 @@ from run.services.operations import report, gateway_summary
 class RelaunchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='relaunch-test-')
-        self.env = patch.dict(os.environ, {'STORE_CREATE': '1', 'CREDIT_TOPUP_ENABLED': '0', 'FLASK_ENV': 'production', 'TOSS_SECRET_KEY': ''})
+        self.env = patch.dict(os.environ, {'STORE_CREATE': '1', 'CREDIT_TOPUP_ENABLED': '0', 'FLASK_ENV': 'production', 'TOSS_SECRET_KEY': '', 'CREDIT_PAYMENT_PROVIDER': 'toss'})
         self.env.start()
         self.store = patch.multiple(store, DB_PATH=os.path.join(self.tmp.name, 'isolated.db'), _local=threading.local(), _schema_ready_pid=None)
         self.store.start()
@@ -114,6 +114,72 @@ class RelaunchTests(unittest.TestCase):
                 refunded = self.client.post('/api/credits/topup/refund', json={'orderId': one['orderId']})
                 self.assertEqual(refunded.status_code, 200)
                 self.assertTrue(refunded.json['ok'])
+            self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
+    def test_portone_checkout_confirmation_and_refund(self):
+        config = {
+            'CREDIT_PAYMENT_PROVIDER': 'portone', 'CREDIT_TOPUP_ENABLED': '1',
+            'PORTONE_STORE_ID': 'test-store', 'PORTONE_CHANNEL_KEY': 'test-channel',
+            'PORTONE_CHANNEL_TYPE': 'TEST', 'PORTONE_API_SECRET': 'local-fixture',
+        }
+        with patch.dict(os.environ, config):
+            self.assertFalse(self.client.get('/api/credits/topup/packages').json['available'])
+            with patch.dict(os.environ, {'FLASK_ENV': 'development'}):
+                packages = self.client.get('/api/credits/topup/packages').json
+                self.assertTrue(packages['available'])
+                self.assertEqual(packages['provider'], 'portone')
+                with patch.object(portone.requests, 'post', return_value=SimpleNamespace(ok=True)) as pre_register:
+                    checkout = self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'})
+                self.assertEqual(checkout.status_code, 200)
+                order = checkout.json
+                self.assertEqual(order['amount'], 1000)
+                self.assertEqual(order['channelKey'], 'test-channel')
+                self.assertEqual(pre_register.call_args.kwargs['json']['totalAmount'], 1000)
+                order_id = order['orderId']
+                payment = {'id': order_id, 'storeId': 'test-store', 'version': 'V2',
+                           'currency': 'KRW', 'amount': {'total': 1000},
+                           'channel': {'key': 'test-channel', 'type': 'TEST'}, 'status': 'PAID'}
+                event = {'type': 'Transaction.Paid', 'data': {'paymentId': order_id}}
+                with patch.object(portone.requests, 'get', return_value=SimpleNamespace(ok=True, json=lambda: payment)):
+                    for _ in range(2):
+                        result = self.client.post('/api/credits/topup/confirm', json={'orderId': order_id})
+                        self.assertEqual(result.status_code, 200)
+                        self.assertTrue(result.json['success'])
+                    self.assertEqual(self.client.post('/api/credits/topup/portone/webhook', json=event).status_code, 200)
+                    self.assertEqual(credits.get_balance('local-test-user')['personal'], 100)
+                    cancel = SimpleNamespace(ok=True, json=lambda: {'cancellation': {'status': 'SUCCEEDED', 'totalAmount': 1000}})
+                    with patch.object(portone.requests, 'post', return_value=cancel):
+                        refunded = self.client.post('/api/credits/topup/refund', json={'orderId': order_id})
+                    self.assertTrue(refunded.json['ok'])
+                self.assertEqual(credits.get_topup_order(order_id)['status'], 'refunded')
+                self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
+    def test_portone_refund_waits_for_confirmed_cancellation(self):
+        config = {
+            'CREDIT_PAYMENT_PROVIDER': 'portone', 'CREDIT_TOPUP_ENABLED': '1',
+            'PORTONE_STORE_ID': 'test-store', 'PORTONE_CHANNEL_KEY': 'test-channel',
+            'PORTONE_CHANNEL_TYPE': 'TEST', 'PORTONE_API_SECRET': 'local-fixture', 'FLASK_ENV': 'development',
+        }
+        with patch.dict(os.environ, config):
+            with patch.object(portone, 'pre_register'):
+                order_id = self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).json['orderId']
+            payment = {'id': order_id, 'storeId': 'test-store', 'version': 'V2',
+                       'currency': 'KRW', 'amount': {'total': 1000},
+                       'channel': {'key': 'test-channel', 'type': 'TEST'}, 'status': 'PAID'}
+            with patch.object(portone, 'fetch', return_value=payment):
+                self.assertEqual(self.client.post('/api/credits/topup/confirm', json={'orderId': order_id}).status_code, 200)
+                with patch.object(portone, 'cancel', side_effect=portone.PortOneError('provider_unavailable')) as cancel:
+                    for _ in range(2):
+                        result = self.client.post('/api/credits/topup/refund', json={'orderId': order_id})
+                        self.assertEqual(result.status_code, 202)
+                cancel.assert_called_once()
+            self.assertEqual(credits.get_topup_order(order_id)['status'], 'refund_pending')
+            self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+            with patch.object(portone, 'fetch', return_value={**payment, 'status': 'CANCELLED'}):
+                event = {'type': 'Transaction.Cancelled', 'data': {'paymentId': order_id}}
+                for _ in range(2):
+                    self.assertEqual(self.client.post('/api/credits/topup/portone/webhook', json=event).status_code, 200)
+            self.assertEqual(credits.get_topup_order(order_id)['status'], 'refunded')
             self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
 
     def test_operations_report_owner_only_and_aggregated(self):

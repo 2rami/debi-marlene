@@ -386,7 +386,8 @@ TOPUP_REFUND_WINDOW_DAYS = 7
 
 
 def create_topup_order(user_id, order_id: str, pkg_id: str,
-                       krw: int, credits_amount: int) -> dict:
+                       krw: int, credits_amount: int, *, provider: str = "toss",
+                       payment_details: Optional[dict] = None) -> dict:
     """충전 주문 생성 (status=pending). checkout 단계에서 호출.
 
     금액·크레딧은 서버가 패키지 정의로 결정 — 클라이언트 입력은 신뢰하지 않는다.
@@ -401,6 +402,8 @@ def create_topup_order(user_id, order_id: str, pkg_id: str,
         'credits': int(credits_amount),
         'status': 'pending',
         'created_at': _now_iso(),
+        'provider': provider,
+        **(payment_details or {}),
     })
     return {'ok': True, 'order_id': order_id}
 
@@ -449,7 +452,7 @@ def apply_topup(order_id: str, payment_key: Optional[str] = None) -> dict:
         else:
             transaction.update(user_ref, {'balance': new_balance})
 
-        order_update = {'status': 'completed', 'completed_at': _now_iso()}
+        order_update = {'status': 'completed', 'completed_at': _now_iso(), 'paid_unapplied': False}
         if payment_key:
             order_update['payment_key'] = payment_key
         transaction.update(order_ref, order_update)
@@ -476,7 +479,7 @@ def mark_topup_canceled(order_id: str, status: str = 'canceled') -> dict:
         if not snap.exists:
             return {'ok': False, 'reason': 'order_not_found'}
         cur = (snap.to_dict() or {}).get('status')
-        if cur in ('completed', 'refunded', 'refund_failed'):
+        if cur in ('completed', 'refunded', 'refund_failed', 'refund_pending', 'refund_review'):
             return {'ok': False, 'reason': f'already_{cur}'}
         transaction.update(ref, {'status': status, 'canceled_at': _now_iso()})
         return {'ok': True}
@@ -487,12 +490,12 @@ def mark_topup_canceled(order_id: str, status: str = 'canceled') -> dict:
 def _spend_since(user_id, since_iso: Optional[str]) -> int:
     """since_iso(ISO 시각) 이후 해당 사용자의 사용(차감) 크레딧 총합 (양수 반환).
     debit/donate/gacha 손실 등 amount<0 ledger 를 합산. 미사용분 환불 판정용 —
-    충전 완료 이후 한 푼이라도 썼으면 0 보다 크다. 조회 실패 시 0(잔고 가드에 위임)."""
+    충전 완료 이후 한 푼이라도 썼으면 0 보다 크다. 조회 실패 시 환불을 중단한다."""
     if not since_iso:
         return 0
     try:
         # user_id 단일 필드 쿼리만 사용. ts/금액은 메모리 필터.
-        q = get_db().collection(LEDGER_COLLECTION).where('user_id', '==', str(user_id)).limit(1000)
+        q = get_db().collection(LEDGER_COLLECTION).where('user_id', '==', str(user_id))
         total = 0
         for d in q.stream():
             e = d.to_dict()
@@ -502,12 +505,12 @@ def _spend_since(user_id, since_iso: Optional[str]) -> int:
         return total
     except Exception as e:
         print(f"[credits] _spend_since 조회 실패: {e}", flush=True)
-        return 0
+        raise
 
 
-def refund_topup(order_id: str) -> dict:
+def refund_topup(order_id: str, *, reserve: bool = False) -> dict:
     """미사용분 환불 — 크레딧 차감 + 주문 상태 전환만 트랜잭션 처리.
-    Toss 결제 취소 API 호출은 라우트 계층 담당.
+    결제사 취소 API 호출은 라우트 계층 담당.
 
     '미사용분만' 정책: 충전 완료(completed_at) 이후 해당 사용자의 차감 내역이 전혀
     없을 때만 전액 환불 (ledger 로 판정). 부분 사용분 환불은 미지원. 잔고 비교는 보조 가드.
@@ -517,15 +520,6 @@ def refund_topup(order_id: str) -> dict:
     fs = get_db()
 
     order_ref = fs.collection(TOPUP_ORDERS_COLLECTION).document(order_id)
-
-    # 트랜잭션 전 ledger 판정: 단일 fungible balance 비교(아래 가드)만으로는 다른 충전이
-    # 잔고를 올려 '이미 다 쓴 충전'을 환불 가능으로 오판한다. 해당 주문 완료 이후의 실제
-    # 차감을 확인해, 한 푼이라도 썼으면 거부한다.
-    order_pre = get_topup_order(order_id)
-    if order_pre and order_pre.get('status') == 'completed':
-        since = order_pre.get('completed_at') or order_pre.get('created_at')
-        if _spend_since(order_pre.get('user_id'), since) > 0:
-            return {'ok': False, 'reason': 'credits_already_used'}
 
     @store.transactional
     def _txn(transaction):
@@ -547,9 +541,12 @@ def refund_topup(order_id: str) -> dict:
                 if datetime.now(timezone.utc) - created_dt > _td(days=TOPUP_REFUND_WINDOW_DAYS):
                     return {'ok': False, 'reason': 'refund_window_expired'}
             except ValueError:
-                pass
+                return {'ok': False, 'reason': 'invalid_order_date'}
 
         user_id = str(order['user_id'])
+        since = order.get('completed_at') or order.get('created_at')
+        if not since or _spend_since(user_id, since) > 0:
+            return {'ok': False, 'reason': 'credits_already_used'}
         credits_amount = int(order['credits'])
         user_ref = fs.collection(CREDITS_COLLECTION).document(user_id)
         u_snap = user_ref.get(transaction=transaction)
@@ -562,10 +559,43 @@ def refund_topup(order_id: str) -> dict:
 
         new_balance = balance - credits_amount
         transaction.update(user_ref, {'balance': new_balance})
-        transaction.update(order_ref, {'status': 'refunded', 'refunded_at': _now_iso()})
+        transaction.update(order_ref, {'status': 'refund_pending' if reserve else 'refunded',
+                                       'refund_requested_at' if reserve else 'refunded_at': _now_iso()})
         _add_ledger(transaction, user_id, 'topup', -credits_amount, f'refund_{order_id}')
         return {'ok': True, 'refund_credits': credits_amount, 'balance': new_balance,
                 'krw': int(order.get('krw', 0)), 'payment_key': order.get('payment_key')}
+
+    return _txn(fs.transaction())
+
+
+def finish_reserved_refund(order_id: str, outcome: str) -> dict:
+    """Finalize a provider-confirmed refund or release a definitively failed reservation once."""
+    if outcome not in ('refunded', 'failed'):
+        raise ValueError('invalid outcome')
+    fs = get_db()
+    order_ref = fs.collection(TOPUP_ORDERS_COLLECTION).document(order_id)
+
+    @store.transactional
+    def _txn(transaction):
+        snap = order_ref.get(transaction=transaction)
+        if not snap.exists:
+            return {'ok': False, 'reason': 'order_not_found'}
+        order = snap.to_dict()
+        if order.get('status') == 'refunded' and outcome == 'refunded':
+            return {'ok': True, 'already': True}
+        if order.get('status') != 'refund_pending':
+            return {'ok': False, 'reason': 'not_pending'}
+        if outcome == 'refunded':
+            transaction.update(order_ref, {'status': 'refunded', 'refunded_at': _now_iso()})
+        else:
+            user = str(order['user_id'])
+            amount = int(order['credits'])
+            user_ref = fs.collection(CREDITS_COLLECTION).document(user)
+            wallet = user_ref.get(transaction=transaction).to_dict() or {}
+            transaction.update(user_ref, {'balance': int(wallet.get('balance', 0)) + amount})
+            _add_ledger(transaction, user, 'credit', amount, f'refund_revert_{order_id}')
+            transaction.update(order_ref, {'status': 'refund_failed', 'refund_failed_at': _now_iso()})
+        return {'ok': True, 'refund_credits': int(order['credits']), 'krw': int(order['krw'])}
 
     return _txn(fs.transaction())
 
@@ -581,6 +611,19 @@ def revert_refund(order_id: str, user_id, credits_amount: int) -> dict:
     except Exception:
         pass
     return res
+
+
+def mark_topup_refund_review(order_id: str) -> None:
+    fs = get_db()
+    ref = fs.collection(TOPUP_ORDERS_COLLECTION).document(order_id)
+
+    @store.transactional
+    def _txn(transaction):
+        snap = ref.get(transaction=transaction)
+        if snap.exists and snap.to_dict().get('status') == 'completed':
+            transaction.update(ref, {'status': 'refund_review', 'refund_review_at': _now_iso()})
+
+    _txn(fs.transaction())
 
 
 def mark_topup_apply_failed(order_id: str, payment_key: Optional[str] = None) -> dict:

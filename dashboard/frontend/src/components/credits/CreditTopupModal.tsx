@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { loadTossPayments } from '@tosspayments/tosspayments-sdk'
 import { useAuth } from '../../contexts/AuthContext'
-import { topupApi, TopupPackage } from '../../lib/topup'
+import { topupApi, TopupPackage, PaymentProvider } from '../../lib/topup'
 import { trackEvent } from '../../lib/analytics'
 import CreditIcon from './CreditIcon'
 
@@ -12,20 +12,19 @@ interface Props {
   onClose: () => void
 }
 
-/**
- * 크레딧 충전 모달 — Toss 결제창(SDK v2) 방식.
- *
- * 흐름: 패키지 선택 → checkout(orderId 발급, 서버가 금액 결정) → Toss 결제창 requestPayment
- *      → /payment/topup/success 리디렉션 → TopupSuccess 가 confirm.
- *
- * 결제위젯이 아닌 결제창 방식 — API 개별 연동 키(test_ck)로 동작하며 한국 표준 방식.
- * 금액은 서버가 결정하므로 결제창엔 표시용 value 만 전달한다.
- */
 export default function CreditTopupModal({ isOpen, onClose }: Props) {
   const { user } = useAuth()
   const [packages, setPackages] = useState<TopupPackage[]>([])
   const [available, setAvailable] = useState(false)
-  const canPay = available && !!CLIENT_KEY
+  const [provider, setProvider] = useState<PaymentProvider>('portone')
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const canPay = available && (provider === 'portone' || !!CLIENT_KEY)
+  const customerReady = provider !== 'portone' || (
+    name.trim().length > 0 && /^01[0-9]{8,9}$/.test(phone.replace(/[\s-]/g, '')) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+  )
   const [selected, setSelected] = useState<TopupPackage | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -35,14 +34,18 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
     setError(null)
     setSelected(null)
     setAvailable(false)
+    setName('')
+    setPhone('')
+    setEmail(user?.email || '')
     topupApi.packages().then(result => {
       setPackages(result.packages)
       setAvailable(result.available)
+      setProvider(result.provider)
     }).catch(() => { setPackages([]); setAvailable(false) })
-  }, [isOpen])
+  }, [isOpen, user?.email])
 
   const handlePay = async () => {
-    if (!selected || busy || !user || !canPay) return
+    if (!selected || busy || !user || !canPay || !customerReady) return
     setBusy(true)
     setError(null)
     try {
@@ -50,8 +53,28 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
       const order = await topupApi.checkout(selected.id)
       trackEvent('credit_topup_checkout', { pkg: selected.id, krw: selected.krw })
 
+      if (order.provider === 'portone') {
+        const PortOne = await import('@portone/browser-sdk/v2')
+        const redirectUrl = window.location.origin + '/payment/topup/success?provider=portone'
+        const result = await PortOne.requestPayment({
+          storeId: order.storeId,
+          channelKey: order.channelKey,
+          paymentId: order.orderId,
+          orderName: order.orderName,
+          totalAmount: order.amount,
+          currency: 'CURRENCY_KRW',
+          payMethod: 'CARD',
+          customer: { fullName: name.trim(), phoneNumber: phone.replace(/[\s-]/g, ''), email: email.trim() },
+          redirectUrl,
+          forceRedirect: true,
+        })
+        if (result?.code) throw new Error(result.message || '결제가 완료되지 않았습니다.')
+        if (result?.paymentId) window.location.assign(redirectUrl + '&paymentId=' + encodeURIComponent(result.paymentId))
+        else setBusy(false)
+        return
+      }
       const tossPayments = await loadTossPayments(CLIENT_KEY)
-      const payment = tossPayments.payment({ customerKey: `ckey_${user.id}` })
+      const payment = tossPayments.payment({ customerKey: order.customerKey })
       await payment.requestPayment({
         method: 'CARD', // 카드 + 간편결제(카카오/네이버/토스페이)
         amount: { currency: 'KRW', value: order.amount },
@@ -72,7 +95,7 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
   return (
     <div className="fixed inset-0 z-[1100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-[#1a1b1e] rounded-3xl border border-white/10 shadow-2xl p-6">
+      <div className="relative w-full max-w-md bg-[#1a1b1e] rounded-3xl border border-white/10 shadow-2xl p-6 max-h-[90dvh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <CreditIcon size={20} />
@@ -117,6 +140,22 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
           </div>
         )}
 
+        {canPay && provider === 'portone' && (
+          <fieldset className="mb-3 space-y-2 text-sm text-gray-300">
+            <legend className="mb-2 font-medium">결제자 정보</legend>
+            <label className="block">이름
+              <input autoComplete="name" value={name} onChange={e => setName(e.target.value)} required maxLength={40} className="mt-1 w-full rounded-lg bg-white/5 border border-white/10 px-3 py-2 text-white" />
+            </label>
+            <label className="block">휴대전화 번호
+              <input type="tel" autoComplete="tel" value={phone} onChange={e => setPhone(e.target.value)} required maxLength={20} className="mt-1 w-full rounded-lg bg-white/5 border border-white/10 px-3 py-2 text-white" />
+            </label>
+            <label className="block">이메일
+              <input type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required maxLength={100} className="mt-1 w-full rounded-lg bg-white/5 border border-white/10 px-3 py-2 text-white" />
+            </label>
+            <p className="text-xs text-gray-400">결제 처리에 필요한 정보는 결제창으로 직접 전달되며, 봇 서버의 주문 기록에는 저장하지 않습니다.</p>
+          </fieldset>
+        )}
+
         {error && (
           <div className="mb-3 px-3 py-2 rounded-xl bg-red-500/15 border border-red-400/30 text-red-300 text-sm">
             {error}
@@ -125,14 +164,14 @@ export default function CreditTopupModal({ isOpen, onClose }: Props) {
 
         <button
           onClick={handlePay}
-          disabled={busy || !selected || !canPay}
+          disabled={busy || !selected || !canPay || !customerReady}
           className="w-full py-3 rounded-xl bg-[#326D1B] text-[#E5FC8A] font-bold disabled:bg-white/5 disabled:text-white/30"
         >
           {!canPay ? '오픈 준비 중' : busy ? '결제창 여는 중…' : selected ? `${selected.krw.toLocaleString()}원 결제` : '패키지를 선택하세요'}
         </button>
 
         <p className="mt-3 text-[11px] text-gray-500 text-center leading-relaxed">
-          카드 · 카카오페이 · 네이버페이 · 토스페이로 결제할 수 있어요.
+          {provider === 'portone' ? '카드 결제 · 포트원 결제창' : '카드 결제 · 토스페이먼츠 결제창'}
         </p>
       </div>
     </div>

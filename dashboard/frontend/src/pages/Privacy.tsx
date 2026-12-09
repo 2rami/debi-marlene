@@ -63,7 +63,7 @@ export default function Privacy() {
             <li>단, 원활한 서비스 운영을 위해 다음의 외부 서비스와 API를 연동하고 있으며 이 과정에서 최소한의 데이터가 송수신됩니다.
               <ul className="list-circle list-inside ml-6 mt-1 space-y-1 text-sm text-discord-muted/80">
                 <li><span className="text-white">AI 대화</span>: Anthropic (Claude)</li>
-                <li><span className="text-white">결제 처리</span>: TossPayments</li>
+                <li><span className="text-white">결제 처리</span>: 포트원 및 계약된 결제 대행사 (결제자 이름, 전화번호, 이메일은 결제 처리 목적으로 결제창에 전달)</li>
                 <li><span className="text-white">음성 생성</span>: 음성 합성 서비스</li>
                 <li><span className="text-white">게임 전적</span>: 님블뉴런 이터널리턴 OPEN API</li>
                 <li><span className="text-white">음악 재생</span>: YouTube Data API</li>

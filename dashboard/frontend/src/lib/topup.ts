@@ -15,12 +15,18 @@ export interface TopupPackage {
   bonus: number
 }
 
-export interface CheckoutResponse {
+export type PaymentProvider = 'portone' | 'toss'
+
+interface CheckoutOrder {
   orderId: string
   amount: number
   orderName: string
-  customerKey: string
 }
+
+export type CheckoutResponse = CheckoutOrder & (
+  | { provider: 'portone'; storeId: string; channelKey: string }
+  | { provider: 'toss'; customerKey: string }
+)
 
 export interface ConfirmResponse {
   success: boolean
@@ -39,11 +45,13 @@ export interface RefundResponse {
 
 export const topupApi = {
   packages: () =>
-    api.get<{ packages: TopupPackage[]; available: boolean }>('/credits/topup/packages').then(r => r.data),
+    api.get<{ packages: TopupPackage[]; available: boolean; provider: PaymentProvider }>('/credits/topup/packages').then(r => r.data),
   checkout: (packageId: string) =>
     api.post<CheckoutResponse>('/credits/topup/checkout', { package_id: packageId }).then(r => r.data),
   confirm: (paymentKey: string, orderId: string) =>
     api.post<ConfirmResponse>('/credits/topup/confirm', { paymentKey, orderId }).then(r => r.data),
+  confirmPortone: (orderId: string) =>
+    api.post<ConfirmResponse>('/credits/topup/confirm', { orderId }).then(r => r.data),
   refund: (orderId: string) =>
     api.post<RefundResponse>('/credits/topup/refund', { orderId }).then(r => r.data),
 }

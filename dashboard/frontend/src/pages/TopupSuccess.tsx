@@ -3,12 +3,6 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { topupApi } from '../lib/topup'
 import CreditIcon from '../components/credits/CreditIcon'
 
-/**
- * 크레딧 충전 결제 성공 콜백 (/payment/topup/success).
- *
- * Toss 결제창 → successUrl 리디렉션. searchParams 의 paymentKey/orderId 만 확인하고
- * 서버 confirm 을 호출한다. 금액은 서버가 orderId 로 결정하므로 amount 는 보내지 않는다.
- */
 export default function TopupSuccess() {
   const [searchParams] = useSearchParams()
   const [loading, setLoading] = useState(true)
@@ -19,14 +13,20 @@ export default function TopupSuccess() {
   useEffect(() => {
     const run = async () => {
       const paymentKey = searchParams.get('paymentKey')
-      const orderId = searchParams.get('orderId')
-      if (!paymentKey || !orderId) {
+      const portone = searchParams.get('provider') === 'portone' || searchParams.has('paymentId')
+      const orderId = searchParams.get(portone ? 'paymentId' : 'orderId')
+      if (portone && searchParams.get('code')) {
+        setError('결제가 완료되지 않았습니다.')
+        setLoading(false)
+        return
+      }
+      if (!orderId || (!portone && !paymentKey)) {
         setError('결제 정보가 올바르지 않습니다.')
         setLoading(false)
         return
       }
       try {
-        const r = await topupApi.confirm(paymentKey, orderId)
+        const r = portone ? await topupApi.confirmPortone(orderId) : await topupApi.confirm(paymentKey!, orderId)
         if (r.success) {
           setCredits(r.credits ?? null)
           setBalance(r.balance ?? null)

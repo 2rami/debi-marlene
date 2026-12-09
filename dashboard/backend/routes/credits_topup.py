@@ -1,16 +1,6 @@
-"""크레딧 충전 결제 라우트 (Toss Payments).
+"""Card top-up routes for PortOne V2 and existing Toss orders.
 
-엔드포인트 (prefix /api/credits/topup):
-- GET  /packages  — 충전 패키지 목록
-- POST /checkout   — 주문 생성 (orderId 발급 + pending 저장)
-- POST /confirm    — 결제 승인 (서버가 금액 결정, Toss confirm, 멱등 적립)
-- POST /webhook    — Toss PAYMENT_STATUS_CHANGED (결제 재조회로 검증 + 멱등 적립)
-- POST /refund     — 미사용분 환불 (7일 이내)
-
-보안 원칙:
-- 결제 금액은 절대 클라이언트를 신뢰하지 않는다. 서버가 orderId→패키지→금액을 결정.
-- 중복 적립은 credits_service.apply_topup 의 트랜잭션 멱등성으로 차단.
-- Toss webhook 은 표준 서명이 없으므로 paymentKey 로 결제를 재조회해 진위를 확인한다.
+Only provider-verified payment state and transactional ledger changes establish credit balances.
 """
 
 from __future__ import annotations
@@ -31,6 +21,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from run.services import credits as credits_service  # noqa: E402
+from . import portone_payments as portone
 
 logger = logging.getLogger(__name__)
 credits_topup_bp = Blueprint('credits_topup', __name__)
@@ -79,12 +70,29 @@ def _toss_get_payment(payment_key: str) -> dict | None:
     return None
 
 
-def _topup_live_ready() -> bool:
-    secret = os.getenv('TOSS_SECRET_KEY', '')
-    if os.getenv('CREDIT_TOPUP_ENABLED') != '1':
+def payment_provider() -> str:
+    return os.getenv("CREDIT_PAYMENT_PROVIDER", "portone").lower()
+
+
+def provider_configured(provider=None) -> bool:
+    provider = provider or payment_provider()
+    if provider == "portone":
+        return portone.configured()
+    if provider != "toss":
         return False
+    secret = os.getenv('TOSS_SECRET_KEY', '')
     return secret.startswith('live_') or (
         os.getenv('FLASK_ENV') == 'development' and secret.startswith('test_')
+    )
+
+
+def _topup_live_ready() -> bool:
+    return os.getenv('CREDIT_TOPUP_ENABLED') == '1' and provider_configured()
+
+
+def provider_live_configured() -> bool:
+    return portone.live_configured() if payment_provider() == 'portone' else (
+        payment_provider() == 'toss' and os.getenv('TOSS_SECRET_KEY', '').startswith('live_')
     )
 
 
@@ -93,6 +101,7 @@ def packages():
     """충전 패키지 목록 (비로그인도 조회 가능 — 가격 안내용)."""
     return jsonify({
         'available': _topup_live_ready(),
+        'provider': payment_provider(),
         'packages': [
             {'id': pid, 'krw': p['krw'], 'credits': p['credits'],
              'label': p['label'], 'bonus': p['bonus']}
@@ -117,31 +126,60 @@ def checkout():
     user_id = str(user['id'])
     order_id = f'topup_{uuid4().hex}'
 
+    provider = payment_provider()
+    details = portone.settings() if provider == 'portone' else {}
     res = credits_service.create_topup_order(
-        user_id, order_id, pkg_id, pkg['krw'], pkg['credits'])
+        user_id, order_id, pkg_id, pkg['krw'], pkg['credits'], provider=provider, payment_details=details)
     if not res.get('ok'):
         logger.error('create_topup_order failed: %s', res.get('reason'))
         return jsonify({'error': 'order_create_failed'}), 503
 
-    return jsonify({
-        'orderId': order_id,
-        'amount': pkg['krw'],
-        'orderName': f"데비마를렌 {pkg['credits']} 크레딧",
-        'customerKey': f'ckey_{user_id}',
-    })
+    result = {'orderId': order_id, 'amount': pkg['krw'],
+              'orderName': f"데비마를렌 {pkg['credits']} 크레딧", 'provider': provider}
+    if provider == 'portone':
+        try:
+            portone.pre_register(order_id, {'krw': pkg['krw'], **details})
+        except portone.PortOneError as exc:
+            logger.warning('PortOne pre-register failed: %s', exc)
+            credits_service.mark_topup_canceled(order_id, 'checkout_failed')
+            return jsonify({'error': '결제창을 열지 못했어요. 잠시 후 다시 시도해 주세요.'}), 503
+        result.update({'storeId': details['store_id'], 'channelKey': details['channel_key']})
+    else:
+        result['customerKey'] = f'ckey_{user_id}'
+    return jsonify(result)
+
+
+def _apply_verified_topup(order_id, payment_key):
+    res = credits_service.apply_topup(order_id, payment_key=payment_key)
+    if not res.get('ok'):
+        logger.error('Payment credited unsuccessfully: order=%s', order_id)
+        credits_service.mark_topup_apply_failed(order_id, payment_key)
+        return jsonify({'error': 'credit_apply_failed', 'message': '결제 확인 후 적립을 다시 시도합니다.'}), 500
+    return jsonify({'success': True, 'credits': res.get('credits'), 'balance': res.get('balance'), 'already': res.get('already', False)}), 200
+
+
+def _confirm_portone(order_id, order):
+    try:
+        payment = portone.fetch(order_id, order)
+    except portone.PortOneError as exc:
+        logger.warning('PortOne payment lookup failed: %s', exc)
+        return jsonify({'error': 'payment_lookup_failed'}), 502
+    if not portone.matches(order_id, order, payment):
+        return jsonify({'error': 'payment_verification_failed'}), 400
+    if payment.get('status') != 'PAID':
+        return jsonify({'error': 'payment_not_completed'}), 409
+    return _apply_verified_topup(order_id, order_id)
 
 
 @credits_topup_bp.route('/confirm', methods=['POST'])
 @login_required
 def confirm():
     """결제 승인. 클라가 보낸 amount 는 무시하고 서버가 orderId 로 금액을 결정."""
-    if not _topup_live_ready():
-        return jsonify({'error': '크레딧 충전은 정식 오픈 준비 중입니다.'}), 503
     user = session['user']
     body = request.get_json(silent=True) or {}
     payment_key = body.get('paymentKey')
     order_id = body.get('orderId')
-    if not payment_key or not order_id:
+    if not isinstance(order_id, str) or not order_id:
         return jsonify({'error': 'missing_fields'}), 400
 
     order = credits_service.get_topup_order(order_id)
@@ -150,12 +188,21 @@ def confirm():
     if str(order.get('user_id')) != str(user['id']):
         return jsonify({'error': 'forbidden'}), 403
 
+    provider = order.get('provider', 'toss')
+    if not provider_configured(provider):
+        return jsonify({'error': 'payment_provider_unavailable'}), 503
+
     # 이미 적립된 주문 — 멱등 응답 (재적립 없음).
     if order.get('status') == 'completed':
         return jsonify({'success': True, 'already': True,
                         'credits': order.get('credits')}), 200
     if order.get('status') != 'pending':
         return jsonify({'error': f"order_{order.get('status')}"}), 409
+
+    if provider == 'portone':
+        return _confirm_portone(order_id, order)
+    if not payment_key:
+        return jsonify({'error': 'missing_fields'}), 400
 
     # 서버가 결정한 금액만 사용 (클라이언트 amount 무시).
     amount = int(order['krw'])
@@ -186,33 +233,13 @@ def confirm():
         logger.error('Toss approval result did not match the order: %s', order_id)
         return jsonify({'error': 'payment_verification_failed'}), 502
 
-    # 승인 성공(=결제 완료, 돈 수취) → 멱등 적립.
-    res = credits_service.apply_topup(order_id, payment_key=payment_key)
-    if not res.get('ok'):
-        # 결제는 성공했으나 적립 실패. webhook 이 백업 경로지만 best-effort 이고
-        # 저장소 상관 장애면 함께 실패할 수 있어 자동 복구가 보장되지 않는다.
-        # 수동 복구를 위해 결제 정보를 로깅하고 주문에 적립실패(paid_unapplied)를 마킹한다.
-        logger.error('CRITICAL apply_topup failed after PAID: order=%s res=%s '
-                     '-- manual credit needed', order_id, res)
-        try:
-            credits_service.mark_topup_apply_failed(order_id, payment_key)
-        except Exception:
-            pass
-        return jsonify({
-            'error': 'credit_apply_failed',
-            'message': '결제는 완료됐으나 크레딧 적립이 지연되고 있습니다. 잠시 후 잔고를 확인하시고, 반영되지 않으면 문의해 주세요.',
-        }), 500
-
-    return jsonify({'success': True,
-                    'credits': res.get('credits'),
-                    'balance': res.get('balance'),
-                    'already': res.get('already', False)}), 200
+    return _apply_verified_topup(order_id, payment_key)
 
 
 @credits_topup_bp.route('/webhook', methods=['POST'])
 def webhook():
     """Toss PAYMENT_STATUS_CHANGED. 서명이 없으므로 paymentKey 재조회로 검증."""
-    if not _topup_live_ready():
+    if not provider_configured('toss'):
         return jsonify({'status': 'unavailable'}), 503
     data = request.get_json(silent=True) or {}
     event_type = data.get('eventType')
@@ -227,7 +254,7 @@ def webhook():
 
     # 우리 주문이 아니면 무시.
     order = credits_service.get_topup_order(order_id)
-    if not order:
+    if not order or order.get('provider', 'toss') != 'toss':
         return jsonify({'status': 'unknown_order'}), 200
 
     # webhook payload 를 신뢰하지 않고 Toss 에 실제 상태를 재조회.
@@ -247,6 +274,71 @@ def webhook():
     return jsonify({'status': 'success'}), 200
 
 
+@credits_topup_bp.route('/portone/webhook', methods=['POST'])
+def portone_webhook():
+    if not provider_configured('portone'):
+        return jsonify({'status': 'unavailable'}), 503
+    data = request.get_json(silent=True) or {}
+    event = data.get('data') if isinstance(data, dict) else None
+    if not isinstance(event, dict):
+        return jsonify({'status': 'ignored'}), 200
+    order_id = event.get('paymentId')
+    if not isinstance(order_id, str):
+        return jsonify({'status': 'ignored'}), 200
+    order = credits_service.get_topup_order(order_id)
+    if not order or order.get('provider') != 'portone':
+        return jsonify({'status': 'ignored'}), 200
+    try:
+        payment = portone.fetch(order_id, order)
+    except portone.PortOneError:
+        return jsonify({'status': 'retry'}), 503
+    if not portone.matches(order_id, order, payment):
+        return jsonify({'status': 'verification_failed'}), 400
+    if payment.get('status') == 'PAID' and order.get('status') == 'pending':
+        return _apply_verified_topup(order_id, order_id)
+    if payment.get('status') in ('CANCELLED', 'PARTIAL_CANCELLED'):
+        if order.get('status') == 'refund_pending' and payment.get('status') == 'CANCELLED':
+            credits_service.finish_reserved_refund(order_id, 'refunded')
+        elif order.get('status') == 'pending':
+            credits_service.mark_topup_canceled(order_id)
+        elif order.get('status') == 'completed':
+            logger.error('Provider-side cancellation requires reconciliation: order=%s', order_id)
+            credits_service.mark_topup_refund_review(order_id)
+    return jsonify({'status': 'success'}), 200
+
+
+def _refund_portone(order_id, order):
+    if not provider_configured('portone'):
+        return jsonify({'ok': False, 'reason': 'payment_provider_unavailable'}), 503
+    try:
+        payment = portone.fetch(order_id, order)
+    except portone.PortOneError:
+        return jsonify({'ok': False, 'reason': 'payment_lookup_failed'}), 502
+    if not portone.matches(order_id, order, payment):
+        return jsonify({'ok': False, 'reason': 'payment_verification_failed'}), 400
+    if order.get('status') == 'refund_pending':
+        if payment.get('status') == 'CANCELLED':
+            return jsonify(credits_service.finish_reserved_refund(order_id, 'refunded'))
+        return jsonify({'ok': False, 'reason': 'refund_pending'}), 202
+    if payment.get('status') != 'PAID':
+        return jsonify({'ok': False, 'reason': 'not_refundable_status'}), 200
+    reserved = credits_service.refund_topup(order_id, reserve=True)
+    if not reserved.get('ok'):
+        return jsonify(reserved), 200
+    try:
+        outcome = portone.cancel(order_id, order)
+    except portone.PortOneError:
+        outcome = 'pending'
+    if outcome == 'pending':
+        return jsonify({'ok': False, 'reason': 'refund_pending'}), 202
+    result = credits_service.finish_reserved_refund(order_id, outcome)
+    if outcome == 'failed':
+        return jsonify({'ok': False, 'reason': 'cancel_failed'}), 400
+    if not result.get('ok'):
+        return jsonify({'ok': False, 'reason': 'refund_pending'}), 202
+    return jsonify({'ok': True, 'refunded_credits': reserved['refund_credits'], 'balance': reserved['balance'], 'krw': reserved['krw']})
+
+
 @credits_topup_bp.route('/refund', methods=['POST'])
 @login_required
 def refund():
@@ -262,6 +354,9 @@ def refund():
         return jsonify({'error': 'order_not_found'}), 404
     if str(order.get('user_id')) != str(user['id']):
         return jsonify({'error': 'forbidden'}), 403
+
+    if order.get('provider', 'toss') == 'portone':
+        return _refund_portone(order_id, order)
 
     # 1) 크레딧 차감 + 상태 refunded (트랜잭션). 미사용분 아니면 ok:false.
     res = credits_service.refund_topup(order_id)

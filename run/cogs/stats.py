@@ -1,18 +1,51 @@
 """
 서버 통계 수집 Cog
 
-멤버 수, 메시지 수, 활동 로그를 수집하여 GCS에 저장합니다.
+멤버 수, 메시지 수, 활동 로그를 수집하여 저장합니다.
 """
+
+import asyncio
 
 import discord
 from discord.ext import commands, tasks
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import logging
 from collections import defaultdict
 
-from run.core.config import load_settings, save_settings
+from run.core import store
+
+KST = timezone(timedelta(hours=9))
 
 logger = logging.getLogger(__name__)
+
+
+def _persist_stats(counts, logs, guild_sizes):
+    cutoff = (datetime.now(KST).date() - timedelta(days=30)).isoformat()
+    # Read the current guild document inside the write transaction so a dashboard setting is never rolled back.
+    with store.write_txn() as conn:
+        for gid in counts.keys() | logs.keys():
+            raw = store.get_raw(conn, 'guilds', gid)
+            if raw is None:
+                continue
+            guild = store.decode(raw)
+            if guild.get('STATUS') == '삭제됨' or guild.get('상태') == '삭제됨':
+                continue
+            stats = guild.setdefault('stats', {})
+            daily = stats.setdefault('daily', {})
+            members = stats.setdefault('members', {})
+            for day, user_counts in sorted(counts.get(gid, {}).items()):
+                entry = daily.setdefault(day, {'messages': 0, 'member_count': guild_sizes.get(gid, 0), 'active_users': 0})
+                entry['messages'] += sum(count for count, _ in user_counts.values())
+                for uid, (count, name) in user_counts.items():
+                    member = members.setdefault(uid, {'messages': 0, 'name': ''})
+                    member['messages'] += count
+                    member['name'] = name
+                    if member.get('last_active_date') != day:
+                        entry['active_users'] += 1
+                        member['last_active_date'] = day
+            stats['daily'] = {day: value for day, value in daily.items() if day >= cutoff}
+            stats['logs'] = (stats.get('logs', []) + logs.get(gid, []))[-1000:]
+            store.put_raw(conn, 'guilds', gid, store.encode(guild))
 
 
 class StatsCog(commands.Cog):
@@ -20,10 +53,8 @@ class StatsCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        # 메모리 캐시 (주기적으로 GCS에 저장)
-        self.message_counts = defaultdict(lambda: defaultdict(int))  # guild_id -> user_id -> count
-        self.daily_messages = defaultdict(int)  # guild_id -> count
-        self.member_logs = defaultdict(list)  # guild_id -> [log entries]
+        self.message_counts = defaultdict(lambda: defaultdict(dict))
+        self.member_logs = defaultdict(list)
 
     async def cog_load(self):
         self.save_stats_task.start()
@@ -33,102 +64,41 @@ class StatsCog(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def save_stats_task(self):
-        """5분마다 통계를 GCS에 저장"""
-        await self._save_stats_to_gcs()
+        await self._flush_stats()
 
     @save_stats_task.before_loop
     async def before_save_stats(self):
         await self.bot.wait_until_ready()
 
-    async def _save_stats_to_gcs(self):
-        """통계를 GCS에 저장"""
+    async def _flush_stats(self):
         if not self.message_counts and not self.member_logs:
             return
-
+        counts, self.message_counts = self.message_counts, defaultdict(lambda: defaultdict(dict))
+        logs, self.member_logs = self.member_logs, defaultdict(list)
+        guild_sizes = {str(g.id): g.member_count or 0 for g in self.bot.guilds}
         try:
-            settings = load_settings()
-            today = datetime.now().strftime('%Y-%m-%d')
-
-            for guild_id_str, user_counts in self.message_counts.items():
-                if guild_id_str not in settings.get('guilds', {}):
-                    continue
-
-                guild_settings = settings['guilds'][guild_id_str]
-
-                # stats 구조 초기화
-                if 'stats' not in guild_settings:
-                    guild_settings['stats'] = {
-                        'daily': {},
-                        'members': {},
-                        'logs': []
-                    }
-
-                stats = guild_settings['stats']
-
-                # 일별 통계
-                if today not in stats['daily']:
-                    guild = self.bot.get_guild(int(guild_id_str))
-                    stats['daily'][today] = {
-                        'messages': 0,
-                        'member_count': guild.member_count if guild else 0,
-                        'active_users': 0
-                    }
-
-                stats['daily'][today]['messages'] += self.daily_messages.get(guild_id_str, 0)
-                stats['daily'][today]['active_users'] = len(user_counts)
-
-                # 멤버별 메시지 수
-                for user_id_str, count in user_counts.items():
-                    if user_id_str not in stats['members']:
-                        stats['members'][user_id_str] = {'messages': 0, 'name': ''}
-                    stats['members'][user_id_str]['messages'] += count
-
-                # 30일 이전 데이터 정리
-                cutoff = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
-                stats['daily'] = {k: v for k, v in stats['daily'].items() if k >= cutoff}
-
-            # 멤버 로그 저장
-            for guild_id_str, logs in self.member_logs.items():
-                if guild_id_str not in settings.get('guilds', {}):
-                    continue
-
-                guild_settings = settings['guilds'][guild_id_str]
-                if 'stats' not in guild_settings:
-                    guild_settings['stats'] = {'daily': {}, 'members': {}, 'logs': []}
-
-                guild_settings['stats']['logs'].extend(logs)
-                # 최근 1000개만 유지
-                guild_settings['stats']['logs'] = guild_settings['stats']['logs'][-1000:]
-
-            save_settings(settings, silent=True)
-
-            # 캐시 초기화
-            self.message_counts.clear()
-            self.daily_messages.clear()
-            self.member_logs.clear()
-
-        except Exception as e:
-            logger.error(f"[Stats] 통계 저장 실패: {e}")
+            await asyncio.to_thread(_persist_stats, counts, logs, guild_sizes)
+        except Exception:
+            # During the write the gateway keeps accepting messages; merge rather than clear them.
+            for gid, days in counts.items():
+                for day, members in days.items():
+                    target = self.message_counts[gid][day]
+                    for uid, (count, name) in members.items():
+                        new_count, new_name = target.get(uid, (0, name))
+                        target[uid] = (count + new_count, new_name)
+            for gid, entries in logs.items():
+                self.member_logs[gid][:0] = entries
+            logger.exception("[Stats] 통계 저장 실패")
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        """메시지 수 카운트"""
         if message.author.bot or not message.guild:
             return
-
-        guild_id = str(message.guild.id)
-        user_id = str(message.author.id)
-
-        self.message_counts[guild_id][user_id] += 1
-        self.daily_messages[guild_id] += 1
-
-        # 멤버 이름 업데이트 (나중에 조회용)
-        settings = load_settings()
-        if guild_id in settings.get('guilds', {}):
-            guild_settings = settings['guilds'][guild_id]
-            if 'stats' in guild_settings and 'members' in guild_settings['stats']:
-                if user_id in guild_settings['stats']['members']:
-                    guild_settings['stats']['members'][user_id]['name'] = message.author.display_name
+        day = datetime.now(KST).date().isoformat()
+        members = self.message_counts[str(message.guild.id)][day]
+        uid = str(message.author.id)
+        count, _ = members.get(uid, (0, ""))
+        members[uid] = (count + 1, message.author.display_name)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):

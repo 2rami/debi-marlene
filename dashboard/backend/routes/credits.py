@@ -51,8 +51,6 @@ def my_credits():
         'streak_days': bal['streak_days'],
         'last_check_in': bal['last_check_in'],
         'checked_in_today': bal['checked_in_today'],
-        'daily_bet': bal['daily_bet'],
-        'daily_bet_cap': credits_service.GACHA_DAILY_BET_CAP,
         'recent_ledger': ledger,
     })
 
@@ -104,19 +102,7 @@ def donate():
 @credits_bp.route('/gacha', methods=['POST'])
 @login_required
 def gacha():
-    """베팅. body: { bet: int }. 일일 한도/잔고 부족 시 ok:false."""
-    user = session['user']
-    body = request.get_json(silent=True) or {}
-    try:
-        bet = int(body.get('bet'))
-    except (TypeError, ValueError):
-        return jsonify({'ok': False, 'error': 'bet must be integer'}), 400
-    if bet <= 0:
-        return jsonify({'ok': False, 'error': 'bet must be positive'}), 400
-
-    result = credits_service.gacha(str(user['id']), bet)
-    # daily_cap / insufficient 도 200 + ok:false 로 클라가 깔끔히 처리
-    return jsonify(result), 200
+    return jsonify({'ok': False, 'reason': 'betting_retired'}), 410
 
 
 @credits_bp.route('/guild/<guild_id>', methods=['GET'])

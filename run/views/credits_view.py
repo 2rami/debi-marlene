@@ -1,4 +1,4 @@
-"""크레딧 LayoutView — 잔고 + 안내 (도박/출석은 대시보드).
+"""크레딧 LayoutView — 잔고 + 안내 (충전/출석은 대시보드).
 
 V2 제약: Container 는 top-level 만, children 에 중첩 금지.
 허용 children type = 1 ActionRow / 9 Section / 10 TextDisplay / 12 MediaGallery
@@ -11,10 +11,9 @@ V2 제약: Container 는 top-level 만, children 에 중첩 금지.
    ├ Separator (LARGE)
    └ TextDisplay 잔고/연속/공동
   Container2 (accent=다크그린) — 안내 + 액션
-   ├ TextDisplay 도박/출석 대시보드 안내 (마크다운 링크)
+   ├ TextDisplay 충전/출석 대시보드 안내 (마크다운 링크)
    └ ActionRow [새로고침]
 
-- 베팅/도박은 대시보드 전용 — 봇에서 베팅 ActionRow 제거
 - ephemeral 제거 (channel-wide visible)
 - 본인 외 새로고침 차단, 180s timeout
 """
@@ -58,7 +57,7 @@ class CreditsLayoutView(discord.ui.LayoutView):
         self.emoji_str = emoji_str
         self._balance = {
             "personal": 0, "streak_days": 0, "last_check_in": None,
-            "checked_in_today": False, "daily_bet": 0,
+            "checked_in_today": False,
         }
         self._guild_balance = 0
         self._thumb_path: Optional[Path] = None
@@ -145,7 +144,7 @@ class CreditsLayoutView(discord.ui.LayoutView):
         # ── 안내 (대시보드 유도, 짧게 링크만) ──
         notice = discord.ui.TextDisplay(
             "**[출석체크](https://debimarlene.com)** · "
-            "**[도박하러 가기](https://debimarlene.com)**"
+            "**[크레딧 충전](https://debimarlene.com)**"
         )
 
         # ── 액션 row ──

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { gsap } from 'gsap'
 import { useAuth } from '../../contexts/AuthContext'
-import { creditsApi, MyCreditsResponse, GachaResponse } from '../../lib/credits'
+import { creditsApi, MyCreditsResponse } from '../../lib/credits'
 import { trackEvent } from '../../lib/analytics'
 import CreditIcon from './CreditIcon'
 import CreditDonateModal from './CreditDonateModal'
@@ -12,7 +12,7 @@ import CreditTopupModal from './CreditTopupModal'
  * 크레딧 지갑 — 구름 톤 알약 + 풍선 드롭다운.
  *
  * - BubbleMenu 의 `url(#bubble-cloud)` 필터 재사용 (구름 질감)
- * - 알약/패널/베팅 버튼 모두 흰 구름 베이스 + 크레딧 녹색(#326D1B/#E5FC8A) 액센트
+ * - 알약/패널 버튼 모두 흰 구름 베이스 + 크레딧 녹색(#326D1B/#E5FC8A) 액센트
  * - GSAP back.out 진입 애니메이션
  * - position:fixed 래퍼 → 패널은 portal 로 document.body 부착 (filter trap 회피)
  * - 비-로그인 시: 알약 안에 자물쇠 SVG, 드롭다운엔 로그인 안내만
@@ -24,8 +24,6 @@ export default function CreditWalletDropdown() {
   const [donateOpen, setDonateOpen] = useState(false)
   const [topupOpen, setTopupOpen] = useState(false)
   const [busyCheckIn, setBusyCheckIn] = useState(false)
-  const [busyBet, setBusyBet] = useState(false)
-  const [lastBet, setLastBet] = useState<GachaResponse | null>(null)
   const [flash, setFlash] = useState<string | null>(null)
   const btnRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -99,31 +97,10 @@ export default function CreditWalletDropdown() {
     }
   }
 
-  const handleBet = async (bet: number) => {
-    if (busyBet || bet <= 0) return
-    setBusyBet(true)
-    try {
-      const r = await creditsApi.gacha(bet)
-      setLastBet(r)
-      if (r.ok) {
-        trackEvent('credit_gacha', { bet, multiplier: r.multiplier ?? 0 })
-      }
-      await refresh()
-    } catch {
-      // 무음 — last bet 갱신 실패 무시
-    } finally {
-      setBusyBet(false)
-    }
-  }
-
   const isLoggedIn = !!user
   const balance = data?.balance ?? 0
   const streak = data?.streak_days ?? 0
   const checkedToday = data?.checked_in_today ?? false
-  const dailyBet = data?.daily_bet ?? 0
-  const dailyCap = data?.daily_bet_cap ?? 50
-  const remainingCap = Math.max(0, dailyCap - dailyBet)
-
   // ── 구름 톤 베이스 ──
   // 트리거 알약: 흰 구름 + 녹색 텍스트
   // 패널: 흰 구름 + 녹색 액센트 + 미세한 그림자
@@ -206,12 +183,6 @@ export default function CreditWalletDropdown() {
                   checkedToday={checkedToday}
                   busyCheckIn={busyCheckIn}
                   flash={flash}
-                  dailyBet={dailyBet}
-                  dailyCap={dailyCap}
-                  remainingCap={remainingCap}
-                  busyBet={busyBet}
-                  lastBet={lastBet}
-                  onBet={handleBet}
                   onCheckIn={handleCheckIn}
                   onDonate={() => { setOpen(false); setDonateOpen(true) }}
                   onTopup={() => { setOpen(false); setTopupOpen(true) }}
@@ -239,38 +210,6 @@ export default function CreditWalletDropdown() {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface BetCloudButtonProps {
-  label: string
-  disabled?: boolean
-  onClick: () => void
-  danger?: boolean
-}
-
-function BetCloudButton({ label, disabled, onClick, danger }: BetCloudButtonProps) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="relative h-9 rounded-full text-xs font-bold transition-transform active:scale-95 disabled:cursor-not-allowed"
-    >
-      <span
-        className={`absolute inset-0 rounded-full transition-all
-          ${disabled
-            ? 'opacity-40'
-            : 'shadow-[0_2px_6px_rgba(0,0,0,0.08)] hover:scale-105'}`}
-        style={{
-          background: danger ? 'rgba(229,252,138,0.85)' : 'rgba(255,255,255,0.92)',
-          filter: 'url(#bubble-cloud)',
-        }}
-        aria-hidden
-      />
-      <span className={`relative z-10 px-1 ${danger ? 'text-[#244D11]' : 'text-[#326D1B]'}`}>
-        {label}
-      </span>
-    </button>
-  )
-}
-
 function LoginGate({ onLogin }: { onLogin: () => void }) {
   return (
     <div className="text-[#326D1B]">
@@ -279,7 +218,7 @@ function LoginGate({ onLogin }: { onLogin: () => void }) {
         <div className="text-base font-bold">크레딧 시스템</div>
       </div>
       <p className="text-sm text-[#326D1B]/80 leading-relaxed mb-4">
-        로그인하면 출석체크 +10, 베팅, 서버 기부 등<br />
+        로그인하면 출석체크 +10, 서버 기부 등<br />
         크레딧 시스템을 사용할 수 있어요.
       </p>
       <button
@@ -300,39 +239,15 @@ interface LoggedInProps {
   checkedToday: boolean
   busyCheckIn: boolean
   flash: string | null
-  dailyBet: number
-  dailyCap: number
-  remainingCap: number
-  busyBet: boolean
-  lastBet: GachaResponse | null
-  onBet: (bet: number) => void
   onCheckIn: () => void
   onDonate: () => void
   onTopup: () => void
 }
 
-function formatLastBet(r: GachaResponse | null): string | null {
-  if (!r) return null
-  if (!r.ok) {
-    if (r.reason === 'daily_cap') return `오늘 베팅 한도 도달 (남은 ${r.remaining ?? 0})`
-    if (r.reason === 'insufficient') return `잔고 부족 (필요 ${r.needed})`
-    return r.reason || '베팅 실패'
-  }
-  const mult = r.multiplier ?? 0
-  const tag = mult === 0 ? '꽝' : mult === 10 ? 'JACKPOT 10x' : `${mult}x`
-  const sign = (r.net ?? 0) >= 0 ? '+' : ''
-  return `[${tag}] ${r.bet} → ${r.payout} (${sign}${r.net})`
-}
-
 function LoggedInPanel({
   balance, streak, checkedToday, busyCheckIn, flash,
-  dailyBet, dailyCap, remainingCap, busyBet, lastBet,
-  onBet, onCheckIn, onDonate, onTopup,
+  onCheckIn, onDonate, onTopup,
 }: LoggedInProps) {
-  const presets = [5, 10, 50]
-  const allInAmount = Math.min(balance, remainingCap)
-  const lastLine = formatLastBet(lastBet)
-  const lastIsWin = !!(lastBet?.ok && (lastBet.net ?? 0) > 0)
   return (
     <div className="text-[#326D1B]">
       {/* 헤더 */}
@@ -380,48 +295,6 @@ function LoggedInPanel({
         <CreditIcon size={14} />
         {checkedToday ? '오늘 출석 완료' : '출석체크 +10'}
       </button>
-
-      {/* 베팅 섹션 — 구름 모양 작은 버튼 4개 */}
-      <div className="mb-3">
-        <div className="flex items-center justify-between text-[10px] text-[#326D1B]/60 mb-1.5">
-          <span>베팅 (70% 0배 / 20% 2배 / 8% 3배 / 2% 10배)</span>
-          <span className="tabular-nums">{dailyBet}/{dailyCap}</span>
-        </div>
-        <div className="grid grid-cols-4 gap-1.5">
-          {presets.map(amt => {
-            const disabled = busyBet || amt > balance || amt > remainingCap
-            return (
-              <BetCloudButton
-                key={amt}
-                label={String(amt)}
-                disabled={disabled}
-                onClick={() => onBet(amt)}
-              />
-            )
-          })}
-          <BetCloudButton
-            label={allInAmount > 0 ? `ALL ${allInAmount}` : 'ALL'}
-            disabled={busyBet || allInAmount <= 0}
-            onClick={() => onBet(allInAmount)}
-            danger
-          />
-        </div>
-        {lastLine && (
-          <div
-            className={`mt-2 rounded-2xl px-3 py-1.5 text-[11px] font-semibold tabular-nums border
-              ${lastIsWin
-                ? 'border-[#326D1B]/30 text-[#326D1B]'
-                : 'border-[#7a4a08]/25 text-[#7a4a08]'}`}
-            style={{
-              background: lastIsWin
-                ? 'rgba(229,252,138,0.55)'
-                : 'rgba(255,255,255,0.6)',
-            }}
-          >
-            {lastLine}
-          </div>
-        )}
-      </div>
 
       <button
         onClick={onTopup}

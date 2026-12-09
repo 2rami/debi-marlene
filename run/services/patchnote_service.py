@@ -145,63 +145,29 @@ class PatchNoteChecker:
         return "\n".join(lines)
 
     async def send_notification(self, channel, patch_note):
-        """패치노트 알림을 전송하고 sticky_messages에 등록합니다."""
         guild_id = str(channel.guild.id)
-        channel_id_str = str(channel.id)
+        channel_id = str(channel.id)
         content = self.format_patchnote_message(patch_note)
-
         try:
-            # 이전 고정 메시지 삭제
-            settings = await asyncio.to_thread(config.load_settings, True)
-            guild_data = settings.get("guilds", {}).get(guild_id, {})
-            sticky_messages = guild_data.get("sticky_messages", [])
-
-            old_sticky = None
-            for sm in sticky_messages:
-                if sm.get("id") == f"patchnote_{guild_id}":
-                    old_sticky = sm
-                    break
-
-            if old_sticky and old_sticky.get("lastMessageId"):
-                try:
-                    old_msg = await channel.fetch_message(int(old_sticky["lastMessageId"]))
-                    await old_msg.delete()
-                except Exception:
-                    pass
-
-            # 새 메시지 전송 (알림 울리게)
-            new_msg = await channel.send(content)
-
-            # sticky_messages에 등록/갱신
-            new_sticky = {
-                "id": f"patchnote_{guild_id}",
-                "channelId": channel_id_str,
-                "channelName": getattr(channel, "name", ""),
-                "content": content,
-                "enabled": True,
-                "lastMessageId": str(new_msg.id),
-            }
-
-            if old_sticky:
-                idx = sticky_messages.index(old_sticky)
-                sticky_messages[idx] = new_sticky
-            else:
-                if "sticky_messages" not in settings.get("guilds", {}).get(guild_id, {}):
-                    settings["guilds"][guild_id]["sticky_messages"] = []
-                settings["guilds"][guild_id]["sticky_messages"].append(new_sticky)
-
-            await asyncio.to_thread(config.save_settings, settings, True)
-
+            guild = await asyncio.to_thread(config.get_guild_settings, guild_id)
+            marker = guild.get("patchnote_delivery", {})
+            if marker.get("post_id") == patch_note["id"] and marker.get("channel_id") == channel_id:
+                return True
+            old_sticky = next((sm for sm in guild.get("sticky_messages", [])
+                               if sm.get("id") == f"patchnote_{guild_id}"), None)
+            # Existing installations may already have announced this post before the one-shot delivery change.
+            if not (old_sticky and str(old_sticky.get("channelId")) == channel_id
+                    and old_sticky.get("content") == content and old_sticky.get("lastMessageId")):
+                await channel.send(content)
+            return await asyncio.to_thread(config.update_guild_fields, guild_id, {
+                "patchnote_delivery": {"post_id": patch_note["id"], "channel_id": channel_id},
+            })
         except discord.Forbidden:
-            print(
-                f"[패치노트] 메시지 전송 권한 없음: #{channel.name} ({channel.guild.name})",
-                flush=True,
-            )
+            print(f"[패치노트] 메시지 전송 권한 없음: #{channel.name} ({channel.guild.name})", flush=True)
+            return True
         except Exception as e:
-            print(
-                f"[패치노트] 알림 전송 실패: #{channel.name} ({channel.guild.name}) - {e}",
-                flush=True,
-            )
+            print(f"[패치노트] 알림 전송 실패: #{channel.name} ({channel.guild.name}) - {e}", flush=True)
+            return False
 
     async def check_new_patchnotes(self):
         """새로운 패치노트를 확인하고 알림을 보냅니다."""
@@ -226,8 +192,9 @@ class PatchNoteChecker:
             # 구독 채널들에 알림 전송
             channels = await self.get_subscribed_channels()
             if channels:
-                for channel in channels:
-                    await self.send_notification(channel, latest)
+                results = [await self.send_notification(channel, latest) for channel in channels]
+                if not all(results):
+                    return
                 print(
                     f"[패치노트] 알림 전송 완료 ({len(channels)}개 채널)",
                     flush=True,

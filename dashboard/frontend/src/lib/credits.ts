@@ -18,8 +18,6 @@ export interface MyCreditsResponse {
   streak_days: number
   last_check_in: string | null
   checked_in_today: boolean
-  daily_bet: number
-  daily_bet_cap: number
   recent_ledger: LedgerEntry[]
 }
 
@@ -30,24 +28,6 @@ export interface CheckInResponse {
   bonus?: number
   balance: number
   streak: number
-}
-
-export interface GachaResponse {
-  ok: boolean
-  reason?: string
-  multiplier?: number
-  bet?: number
-  payout?: number
-  net?: number
-  balance?: number
-  daily_bet?: number
-  daily_cap?: number
-  // insufficient 시
-  needed?: number
-  // daily_cap 시
-  cap?: number
-  used_today?: number
-  remaining?: number
 }
 
 export interface DonateResponse {
@@ -70,8 +50,6 @@ export const creditsApi = {
   checkIn: () => api.post<CheckInResponse>('/credits/check-in').then(r => r.data),
   donate: (guild_id: string, amount: number) =>
     api.post<DonateResponse>('/credits/donate', { guild_id, amount }).then(r => r.data),
-  gacha: (bet: number) =>
-    api.post<GachaResponse>('/credits/gacha', { bet }).then(r => r.data),
   guilds: () =>
     api.get<{ guilds: GuildBalance[] }>('/credits/guilds').then(r => r.data),
   guildBalance: (guildId: string) =>

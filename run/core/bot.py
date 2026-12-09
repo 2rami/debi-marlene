@@ -90,7 +90,6 @@ bot = DebiMarleneBot(command_prefix='!', intents=intents, help_command=None)
 bot.command_mentions = {}
 
 # Gateway 데이터 저장용 전역 변수
-gateway_guild_data = {}  # 서버 데이터
 gateway_dm_messages = []  # DM 메시지
 
 # 환영 메시지를 보낸 서버를 추적하는 세트 (세션 중 중복 방지용)
@@ -104,194 +103,35 @@ _sticky_cooldowns = {}
 STICKY_COOLDOWN_SECONDS = 5
 
 
-async def update_guild_data_to_gcs(guild: discord.Guild):
-    """특정 서버 데이터를 GCS에 업데이트"""
-    try:
-        # 서버 데이터
-        guild_data = {
-            'id': str(guild.id),
-            'name': guild.name,
-            'member_count': guild.member_count,
-            'icon': guild.icon.url if guild.icon else None,
-            'owner_id': str(guild.owner_id) if guild.owner_id else None,
-            'last_updated': datetime.now().isoformat(),
-            'data_source': 'Bot Gateway'
-        }
-
-        # 전역 변수에 저장
-        gateway_guild_data[str(guild.id)] = guild_data
-
-        # GCS에 저장
-        settings = config.load_settings()
-        if 'guilds' not in settings:
-            settings['guilds'] = {}
-
-        # 기존 설정 유지하면서 실시간 데이터만 업데이트
-        if str(guild.id) in settings['guilds']:
-            settings['guilds'][str(guild.id)].update({
-                'GUILD_NAME': guild.name,
-                '멤버수': guild.member_count,
-                'GUILD_ICON_HASH': guild.icon.key if guild.icon else None,
-                'last_updated': datetime.now().isoformat()
+def _persist_gateway_snapshot(rows):
+    from run.core import store
+    with store.write_txn() as conn:
+        for row in rows:
+            gid = row['id']
+            raw = store.get_raw(conn, 'guilds', gid)
+            guild = store.decode(raw) if raw else {}
+            guild.update({
+                'GUILD_NAME': row['name'],
+                '멤버수': row['members'],
+                '가입일': row['joined_at'],
+                '상태': '활성' if guild.get('ANNOUNCEMENT_CHANNEL_ID') else '설정 필요',
             })
-        else:
-            settings['guilds'][str(guild.id)] = {
-                'GUILD_NAME': guild.name,
-                '멤버수': guild.member_count,
-                'GUILD_ICON_HASH': guild.icon.key if guild.icon else None,
-                'last_updated': datetime.now().isoformat()
-            }
-
-        config.save_settings(settings)
-        print(f"[정보] 서버 데이터 GCS 저장: {guild.name} ({guild.member_count}명)")
-
-    except Exception as e:
-        print(f"[오류] 서버 데이터 업데이트 실패 {guild.name}: {e}")
+            store.put_raw(conn, 'guilds', gid, store.encode(guild))
+        store.put_raw(conn, 'operations', 'gateway', store.encode({
+            'server_count': len(rows),
+            'member_count': sum(row['members'] for row in rows),
+            'updated_at': datetime.now().isoformat(),
+        }))
 
 
 async def update_server_info_to_gcs():
-    """서버 정보를 GCS settings.json에 업데이트"""
-    try:
-        # 사용자 정보 수집
-        users_data = []
-        seen_user_ids = set()
-
-        # YouTube 구독자 정보
-        subscribers = config.get_youtube_subscribers()
-        for user_id in subscribers:
-            if user_id not in seen_user_ids:
-                seen_user_ids.add(user_id)
-                try:
-                    # bot.fetch_user 사용하여 API로 실제 정보 가져오기
-                    user = await bot.fetch_user(user_id)
-                    if user:
-                        # display_name 사용하여 실제 닉네임/이름 가져오기
-                        user_name = user.display_name or user.global_name or user.name
-                        users_data.append({
-                            'id': str(user_id),
-                            'name': user_name,
-                            'type': 'YouTube 구독자',
-                            'last_seen': '2025-08-25',
-                            'servers': ['구독자 (개인 메시지)']
-                        })
-                    else:
-                        users_data.append({
-                            'id': str(user_id),
-                            'name': f"User_{str(user_id)[-4:]}",
-                            'type': 'YouTube 구독자',
-                            'last_seen': '알 수 없음',
-                            'servers': ['구독자 (개인 메시지)']
-                        })
-                except:
-                    users_data.append({
-                        'id': str(user_id),
-                        'name': f"User_{str(user_id)[-4:]}",
-                        'type': 'YouTube 구독자',
-                        'last_seen': '알 수 없음',
-                        'servers': ['구독자 (개인 메시지)']
-                    })
-
-        # 실제 서버 멤버들 중에서 봇과 상호작용한 사용자들 추가
-        interaction_users = config.get_interaction_users()  # 실제 상호작용한 사용자 목록
-
-        for user_id in interaction_users:
-            if user_id not in seen_user_ids:
-                seen_user_ids.add(user_id)
-                try:
-                    user = await bot.fetch_user(user_id)
-                    if user:
-                        user_name = user.display_name or user.global_name or user.name
-                        # 해당 사용자가 속한 서버들 찾기
-                        user_servers = []
-                        for guild in bot.guilds:
-                            try:
-                                member = guild.get_member(user_id)
-                                if member:
-                                    user_servers.append(guild.name)
-                            except:
-                                pass
-
-                        users_data.append({
-                            'id': str(user_id),
-                            'name': user_name,
-                            'type': '일반 사용자',
-                            'last_seen': '2025-08-25',
-                            'servers': user_servers if user_servers else ['알 수 없음']
-                        })
-                except:
-                    users_data.append({
-                        'id': str(user_id),
-                        'name': f"User_{str(user_id)[-4:]}",
-                        'type': '일반 사용자',
-                        'last_seen': '알 수 없음',
-                        'servers': ['알 수 없음']
-                    })
-
-        server_data = {
-            'updated_at': datetime.now().isoformat(),
-            'total_servers': len(bot.guilds),
-            'total_members': sum(guild.member_count for guild in bot.guilds),
-            'total_users': len(users_data),
-            'servers': [],
-            'users': users_data
-        }
-
-        for guild in bot.guilds:
-            # 공지 채널 설정 확인
-            guild_settings = config.get_guild_settings(guild.id)
-            announcement_channel_id = guild_settings.get('ANNOUNCEMENT_CHANNEL_ID')
-            announcement_channel_name = "미설정"
-            announcement_display = "미설정"
-
-            if announcement_channel_id:
-                try:
-                    channel = guild.get_channel(announcement_channel_id)
-                    if channel:
-                        announcement_channel_name = f"#{channel.name}"
-                        announcement_display = f"#{channel.name} (ID: {announcement_channel_id})"
-                    else:
-                        announcement_channel_name = f"채널 ID: {announcement_channel_id} (접근불가)"
-                        announcement_display = f"채널 ID: {announcement_channel_id} (접근불가)"
-                except:
-                    announcement_channel_name = f"채널 ID: {announcement_channel_id}"
-                    announcement_display = f"채널 ID: {announcement_channel_id}"
-
-            server_info = {
-                'id': str(guild.id),
-                'name': guild.name,
-                'member_count': guild.member_count,
-                'joined_at': guild.me.joined_at.isoformat() if guild.me.joined_at else None,
-                'announcement_channel': announcement_channel_name,
-                'announcement_channel_display': announcement_display,
-                'announcement_channel_id': announcement_channel_id,
-                'status': '활성' if announcement_channel_id else '설정 필요',
-                'is_configured': bool(announcement_channel_id)
-            }
-
-            server_data['servers'].append(server_info)
-
-        # GCS settings.json 업데이트 (로컬 파일 저장 제거)
-        try:
-            current_settings = config.load_settings()
-
-            # 각 서버의 실제 정보를 settings.json의 guilds에 업데이트
-            for server in server_data['servers']:
-                guild_id = server['id']
-                if guild_id in current_settings.get('guilds', {}):
-                    # 기존 설정 유지하면서 실제 정보 업데이트
-                    current_settings['guilds'][guild_id].update({
-                        'GUILD_NAME': server['name'],
-                        '멤버수': server['member_count'],
-                        '가입일': server['joined_at'],
-                        '상태': server['status'],
-                    })
-
-            config.save_settings(current_settings, silent=True)
-        except Exception as e:
-            print(f"[오류] GCS settings.json 업데이트 실패: {e}", flush=True)
-
-    except Exception as e:
-        print(f"[오류] 웹 패널 데이터 저장 실패: {e}", flush=True)
+    # The previous implementation fetched every user and rebuilt every settings document.
+    rows = [{
+        'id': str(guild.id), 'name': guild.name, 'members': guild.member_count or 0,
+        'joined_at': guild.me.joined_at.isoformat() if guild.me and guild.me.joined_at else None,
+    } for guild in bot.guilds]
+    if rows:
+        await asyncio.to_thread(_persist_gateway_snapshot, rows)
 
 
 # ========== CommandNotFound 에러 핸들러 ==========
@@ -453,41 +293,33 @@ async def _background_init():
         except Exception as e:
             print(f"[TTS] 초기화 실패: {e}", flush=True)
 
-    # settings.json에 기존 서버들의 이름 정보를 한 번에 업데이트
-    # GCS 호출은 동기적이라 to_thread()로 이벤트 루프 차단 방지
     settings = await asyncio.to_thread(config.load_settings)
-
+    changes = {}
     for guild in bot.guilds:
-        try:
-            guild_id_str = str(guild.id)
+        guild_settings = settings.get('guilds', {}).get(str(guild.id), {})
+        fields = {'GUILD_NAME': guild.name}
+        for id_key, name_key in (('ANNOUNCEMENT_CHANNEL_ID', 'ANNOUNCEMENT_CHANNEL_NAME'),
+                                 ('CHAT_CHANNEL_ID', 'CHAT_CHANNEL_NAME')):
+            channel_id = guild_settings.get(id_key)
+            if channel_id:
+                try:
+                    channel = guild.get_channel(int(channel_id))
+                except (TypeError, ValueError):
+                    continue
+                if channel:
+                    fields[name_key] = channel.name
+        changes[str(guild.id)] = fields
 
-            if guild_id_str not in settings.get('guilds', {}):
-                settings.setdefault('guilds', {})[guild_id_str] = {}
+    def save_channel_names():
+        from run.core import store
+        with store.write_txn() as conn:
+            for gid, fields in changes.items():
+                raw = store.get_raw(conn, 'guilds', gid)
+                data = store.decode(raw) if raw else {}
+                data.update(fields)
+                store.put_raw(conn, 'guilds', gid, store.encode(data))
 
-            guild_settings = settings['guilds'][guild_id_str]
-
-            announcement_channel_name = None
-            chat_channel_name = None
-
-            if guild_settings.get('ANNOUNCEMENT_CHANNEL_ID'):
-                announcement_channel = guild.get_channel(guild_settings['ANNOUNCEMENT_CHANNEL_ID'])
-                if announcement_channel:
-                    announcement_channel_name = announcement_channel.name
-
-            if guild_settings.get('CHAT_CHANNEL_ID'):
-                chat_channel = guild.get_channel(guild_settings['CHAT_CHANNEL_ID'])
-                if chat_channel:
-                    chat_channel_name = chat_channel.name
-
-            guild_settings['GUILD_NAME'] = guild.name
-            if announcement_channel_name:
-                guild_settings['ANNOUNCEMENT_CHANNEL_NAME'] = announcement_channel_name
-            if chat_channel_name:
-                guild_settings['CHAT_CHANNEL_NAME'] = chat_channel_name
-        except Exception as e:
-            print(f"[경고] {guild.name} 서버 정보 업데이트 실패: {e}", flush=True)
-
-    await asyncio.to_thread(config.save_settings, settings)
+    await asyncio.to_thread(save_channel_names)
 
     # 기존 사용자들의 이름 정보 업데이트
     settings = await asyncio.to_thread(config.load_settings)
@@ -871,6 +703,7 @@ async def _handle_sticky_message(message):
     last_sent = _sticky_cooldowns.get(channel_id_str, 0)
     if now - last_sent < STICKY_COOLDOWN_SECONDS:
         return
+    _sticky_cooldowns[channel_id_str] = now
 
     # 설정 로드 (프로세스 캐시 — 바뀐 문서만 다시 읽는다)
     try:
@@ -885,13 +718,11 @@ async def _handle_sticky_message(message):
 
     # 이 채널에 활성화된 스티키 메시지 모두 찾기
     matching = [(i, sm) for i, sm in enumerate(sticky_messages)
-                if str(sm.get('channelId', '')) == channel_id_str and sm.get('enabled')]
+                if str(sm.get('channelId', '')) == channel_id_str and sm.get('enabled')
+                and sm.get('id') != f'patchnote_{guild_id_str}']
 
     if not matching:
         return
-
-    # 쿨다운 설정
-    _sticky_cooldowns[channel_id_str] = now
 
     changed = False
     for idx, sticky in matching:
@@ -901,10 +732,11 @@ async def _handle_sticky_message(message):
             try:
                 old_msg = await message.channel.fetch_message(int(old_message_id))
                 await old_msg.delete()
-            except (discord.NotFound, discord.HTTPException):
+            except discord.NotFound:
                 pass
             except Exception as e:
                 print(f"[스티키] 이전 메시지 삭제 실패: {e}", flush=True)
+                continue
 
         # 새 스티키 메시지 전송 (silent)
         try:
@@ -917,7 +749,7 @@ async def _handle_sticky_message(message):
     # GCS에 lastMessageId 업데이트 (한 번만)
     if changed:
         try:
-            await asyncio.to_thread(config.save_settings, settings, True)
+            await asyncio.to_thread(config.update_guild_fields, guild_id_str, {"sticky_messages": sticky_messages})
         except Exception as e:
             print(f"[스티키] 설정 저장 실패: {e}", flush=True)
 

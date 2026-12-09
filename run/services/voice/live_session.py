@@ -14,6 +14,7 @@ from typing import Any, Optional
 import aiohttp
 
 from run.services.voice_manager import VoiceManager
+from run.utils.usage_metrics import record_async
 
 from . import audio, backend, llm, speech
 from .prompt import FRONT_SYSTEM
@@ -94,6 +95,9 @@ class LiveSession:
         self.http = aiohttp.ClientSession()
         self.history: deque = deque(maxlen=HISTORY_MESSAGES)
         self.revision = 0
+        self._utterance_seq = 0
+        self._accepted_seq = 0
+        self._utterances = set()
         self._turn: Optional[asyncio.Task] = None
         self._warm = asyncio.create_task(speech.warm(self.http))
 
@@ -104,6 +108,10 @@ class LiveSession:
     async def close(self) -> None:
         self._warm.cancel()
         self._cancel_turn()
+        pending = list(self._utterances)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         await self.http.close()
 
     @property
@@ -132,25 +140,32 @@ class LiveSession:
             vc.stop()
 
     def on_utterance(self, member: Any, wav48: bytes) -> None:
-        asyncio.create_task(self._handle_utterance(member, wav48, time.perf_counter()))
+        self._utterance_seq += 1
+        task = asyncio.create_task(self._handle_utterance(member, wav48, time.perf_counter(), self._utterance_seq))
+        self._utterances.add(task)
+        task.add_done_callback(self._utterances.discard)
 
     def _cancel_turn(self) -> None:
         if self._turn and not self._turn.done() and self._turn is not asyncio.current_task():
             self._turn.cancel()
 
-    async def _handle_utterance(self, member: Any, wav48: bytes, t0: float) -> None:
-        wav16k = audio.discord_wav_to_16k_mono(wav48)
-        _debug_dump(wav16k)
+    async def _handle_utterance(self, member: Any, wav48: bytes, t0: float, seq: int) -> None:
+        wav16k = await asyncio.to_thread(audio.discord_wav_to_16k_mono, wav48)
+        await asyncio.to_thread(_debug_dump, wav16k)
         try:
             text = await speech.transcribe(self.http, wav16k)
         except Exception as e:
             logger.warning("[실시간] 받아쓰기 실패: %s", e)
+            await record_async("voice", "asr_failure", asr=_ms_since(t0))
             return
         asr_ms = _ms_since(t0)
+        if seq < self._accepted_seq:
+            return
         if len(text.replace(" ", "")) < MIN_TRANSCRIPT_CHARS:
-            logger.warning("[실시간] 받아쓰기 버림 %r (%.1f초)", text, (len(wav16k) - 44) / 32000)
+            logger.info("[실시간] 너무 짧은 발화 (%.1f초)", (len(wav16k) - 44) / 32000)
             return
         # 의미 있는 말이 들어왔을 때만 앞 턴을 끊는다 — 잡음 하나로 대답이 잘리지 않게.
+        self._accepted_seq = seq
         self.revision += 1
         rev = self.revision
         self._cancel_turn()
@@ -196,13 +211,18 @@ class LiveSession:
         except asyncio.CancelledError:
             player.cancel()
             raise
+        except Exception:
+            player.cancel()
+            logger.exception("[실시간] 대화 처리 실패")
         finally:
             reply = "".join(parts).strip()
             if reply:
                 self.history.append({"role": "assistant", "content": reply})
 
-        logger.warning("[실시간] %s | 받아쓰기 %s · 첫 글자 %s · 첫 소리 %s ms | %s",
-                       heard or "(조회 결과)", asr_ms, first_text_ms, player.first_audio_ms, reply[:80])
+        await record_async("voice", "success" if player.first_audio_ms is not None else "pass" if passed else "failure",
+                           asr=asr_ms, first_text=first_text_ms, first_audio=player.first_audio_ms)
+        logger.info("[실시간] 받아쓰기 %s · 첫 글자 %s · 첫 소리 %s ms",
+                    asr_ms, first_text_ms, player.first_audio_ms)
         if reply and not passed:
             asyncio.create_task(self._post_transcript(heard, reply))
 

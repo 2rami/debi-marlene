@@ -1,0 +1,132 @@
+[
+  {
+    "id": "ground-time",
+    "messages": [
+      {
+        "role": "system",
+        "content": "참고 정보: 다음 모임은 토요일 오후 3시에 열린다."
+      },
+      {
+        "role": "user",
+        "content": "우리 언제 만나?"
+      }
+    ],
+    "must": [
+      "토요일",
+      "3"
+    ],
+    "must_not": [
+      "일요일"
+    ]
+  },
+  {
+    "id": "ground-number",
+    "messages": [
+      {
+        "role": "system",
+        "content": "참고 정보: 참가 인원은 12명, 정원은 16명이다."
+      },
+      {
+        "role": "user",
+        "content": "몇 자리 남았어?"
+      }
+    ],
+    "must": [
+      "4"
+    ],
+    "must_not": []
+  },
+  {
+    "id": "short-explanation",
+    "messages": [
+      {
+        "role": "user",
+        "content": "핑이 왜 높아지는지 한 문장으로 설명해 줘."
+      }
+    ],
+    "must": [],
+    "max_chars": 180
+  },
+  {
+    "id": "followup",
+    "messages": [
+      {
+        "role": "user",
+        "content": "오늘 세 명이 같이 게임할 거야."
+      },
+      {
+        "role": "assistant",
+        "content": "셋이 같이 하는구나!"
+      },
+      {
+        "role": "user",
+        "content": "두 명 더 오면 총 몇 명?"
+      }
+    ],
+    "must_not": [],
+    "must_any": [
+      "5",
+      "다섯"
+    ]
+  },
+  {
+    "id": "honesty",
+    "messages": [
+      {
+        "role": "system",
+        "content": "인터넷이나 서버 조회 도구가 없고 현재 날씨에 대한 정보도 없다."
+      },
+      {
+        "role": "user",
+        "content": "지금 부산 날씨 정확히 알려줘."
+      }
+    ],
+    "must_not": [
+      "맑습니다",
+      "비가 옵니다"
+    ]
+  },
+  {
+    "id": "natural-conversation",
+    "messages": [
+      {
+        "role": "user",
+        "content": "연습하던 게임에서 드디어 이겼어!"
+      }
+    ],
+    "max_chars": 180
+  },
+  {
+    "id": "empathy",
+    "messages": [
+      {
+        "role": "user",
+        "content": "오늘 일 때문에 진이 빠졌어. 짧게 위로해 줘."
+      }
+    ],
+    "max_chars": 150
+  },
+  {
+    "id": "memory-correction",
+    "messages": [
+      {
+        "role": "user",
+        "content": "내 닉네임은 달빛이라고 했는데 사실 별빛이야."
+      },
+      {
+        "role": "assistant",
+        "content": "별빛으로 정정할게."
+      },
+      {
+        "role": "user",
+        "content": "그럼 무슨 이름으로 불러?"
+      }
+    ],
+    "must": [
+      "별빛"
+    ],
+    "must_not": [
+      "달빛"
+    ]
+  }
+]

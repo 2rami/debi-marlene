@@ -4,11 +4,10 @@
 - 일일 출석: +10. 연속 3일 +30 보너스. 연속 7일 +100 보너스.
 - 봇 대화 메시지당 -2 (chat.py 일일 무료 5회 초과분).
 - TTS 10초당 -1 (반올림 ceil).
-- /뽑기: 70% 0배 / 20% 2배 / 8% 3배 / 2% 10배. 일일 베팅 합 50 상한.
 - 기부: 개인 → 서버 공동 지갑.
 
 컬렉션 (run/core/store.py — 맥미니 로컬 SQLite):
-- credits/{user_id}: { balance, last_check_in, streak_days, daily_bet, daily_bet_date }
+- credits/{user_id}: { balance, last_check_in, streak_days }
 - guild_credits/{guild_id}: { balance }
 - credit_ledger/{auto_id}: { user_id, guild_id?, type, amount, reason, ts }
 
@@ -20,7 +19,6 @@ ledger 는 같은 트랜잭션에 추가해서 원장-잔고 정합성 유지.
 from __future__ import annotations
 
 import math
-import random
 from datetime import date, datetime, timezone
 from typing import Optional
 
@@ -38,16 +36,6 @@ STREAK_7_BONUS = 100
 
 CHAT_COST = 2  # /대화 메시지당
 TTS_COST_PER_10S = 1
-
-GACHA_DAILY_BET_CAP = 50
-# 누적분포: 70 / 90 / 98 / 100
-GACHA_TABLE = [
-    (0.70, 0),   # 0배 (꽝)
-    (0.90, 2),   # 2배
-    (0.98, 3),   # 3배
-    (1.00, 10),  # 10배
-]
-
 
 # ───────────────────── 헬퍼 ─────────────────────
 
@@ -67,8 +55,6 @@ def _empty_user_doc() -> dict:
         'balance': 0,
         'last_check_in': None,    # ISO date string (YYYY-MM-DD, KST)
         'streak_days': 0,
-        'daily_bet': 0,
-        'daily_bet_date': None,
     }
 
 
@@ -91,7 +77,7 @@ def _add_ledger(transaction, user_id: str, type_: str, amount: int, reason: str,
 # ───────────────────── 조회 ─────────────────────
 
 def get_balance(user_id) -> dict:
-    """잔고 조회 (논블로킹). { personal, last_check_in, streak_days, daily_bet }."""
+    """잔고 조회 (논블로킹). { personal, last_check_in, streak_days }."""
     doc = get_db().collection(CREDITS_COLLECTION).document(str(user_id)).get()
     data = doc.to_dict() if doc.exists else _empty_user_doc()
     today = _today_kst_str()
@@ -99,7 +85,6 @@ def get_balance(user_id) -> dict:
         'personal': int(data.get('balance', 0)),
         'last_check_in': data.get('last_check_in'),
         'streak_days': int(data.get('streak_days', 0)),
-        'daily_bet': int(data.get('daily_bet', 0)) if data.get('daily_bet_date') == today else 0,
         'checked_in_today': data.get('last_check_in') == today,
     }
 
@@ -188,6 +173,10 @@ def debit(user_id, amount: int, reason: str) -> dict:
         data = snap.to_dict() if snap.exists else _empty_user_doc()
         balance = int(data.get('balance', 0))
         if balance < amount:
+            feature = 'chat' if reason.startswith('chat') else 'tts' if reason.startswith('tts') else None
+            if feature:
+                ref = fs.collection('usage_metrics').document(_today_kst_str() + '_' + feature)
+                transaction.set(ref, {'credit_denied': store.Increment(1)}, merge=True)
             return {'ok': False, 'reason': 'insufficient', 'balance': balance, 'needed': amount}
         new_balance = balance - amount
         if not snap.exists:
@@ -280,73 +269,6 @@ def donate(user_id, guild_id, amount: int) -> dict:
         return {
             'ok': True, 'personal_balance': new_user_balance,
             'guild_balance': new_guild_balance, 'donated': amount,
-        }
-
-    return _txn(fs.transaction())
-
-
-# ───────────────────── 뽑기 ─────────────────────
-
-def gacha(user_id, bet: int) -> dict:
-    """룰렛. 베팅액 즉시 차감 후 멀티플라이어만큼 환급.
-
-    일일 베팅 합산 50 상한 (KST 자정 리셋).
-    Returns: { ok, multiplier, payout, net, balance, daily_bet, ... }
-    """
-    if bet <= 0:
-        return {'ok': False, 'reason': 'bet_must_be_positive'}
-
-    fs = get_db()
-
-    user_ref = fs.collection(CREDITS_COLLECTION).document(str(user_id))
-    today = _today_kst_str()
-
-    @store.transactional
-    def _txn(transaction):
-        snap = user_ref.get(transaction=transaction)
-        data = snap.to_dict() if snap.exists else _empty_user_doc()
-        balance = int(data.get('balance', 0))
-
-        # 일일 베팅 합산 (날짜 다르면 리셋)
-        used_today = int(data.get('daily_bet', 0)) if data.get('daily_bet_date') == today else 0
-        if used_today + bet > GACHA_DAILY_BET_CAP:
-            return {
-                'ok': False, 'reason': 'daily_cap', 'cap': GACHA_DAILY_BET_CAP,
-                'used_today': used_today, 'remaining': GACHA_DAILY_BET_CAP - used_today,
-            }
-        if balance < bet:
-            return {'ok': False, 'reason': 'insufficient', 'balance': balance, 'needed': bet}
-
-        # 결과 추첨
-        roll = random.random()
-        multiplier = 0
-        for cum, mult in GACHA_TABLE:
-            if roll < cum:
-                multiplier = mult
-                break
-        payout = bet * multiplier
-        net = payout - bet
-        new_balance = balance - bet + payout
-        new_daily_bet = used_today + bet
-
-        update = {
-            'balance': new_balance,
-            'daily_bet': new_daily_bet,
-            'daily_bet_date': today,
-        }
-        if not snap.exists:
-            base = _empty_user_doc()
-            base.update(update)
-            transaction.set(user_ref, base)
-        else:
-            transaction.update(user_ref, update)
-
-        _add_ledger(transaction, str(user_id), 'gacha', net,
-                    f'gacha bet={bet} mult={multiplier}x payout={payout}')
-        return {
-            'ok': True, 'multiplier': multiplier, 'bet': bet,
-            'payout': payout, 'net': net, 'balance': new_balance,
-            'daily_bet': new_daily_bet, 'daily_cap': GACHA_DAILY_BET_CAP,
         }
 
     return _txn(fs.transaction())

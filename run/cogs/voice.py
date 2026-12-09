@@ -20,6 +20,7 @@ from run.services.tts.text_preprocessor import extract_segments_with_sfx, has_sf
 from run.services.tts.audio_utils import convert_to_discord_pcm
 from run.core.config import load_settings, save_settings
 from run.utils.command_logger import log_command_usage
+from run.utils.usage_metrics import record_async
 
 logger = logging.getLogger(__name__)
 
@@ -457,8 +458,12 @@ async def _generate_tts_audio(
     message: discord.Message,
     guild_id: str,
     guild_settings: dict,
+    charged: int = 0,
 ):
     """TTS 오디오를 생성하고 PCM 변환 후 Future에 결과를 설정합니다."""
+    import time
+    t0 = time.perf_counter()
+    audio_path = None
     try:
         tts_voice = resolve_voice(guild_settings, str(message.author.id))
 
@@ -522,12 +527,22 @@ async def _generate_tts_audio(
         if audio_path:
             audio_path = await convert_to_discord_pcm(audio_path)
 
-        future.set_result(audio_path)
+        if not future.done():
+            future.set_result(audio_path)
 
     except Exception as e:
         logger.error(f"TTS 생성 오류: {e}", exc_info=True)
+        audio_path = None
         if not future.done():
             future.set_result(None)
+    finally:
+        if not audio_path and charged:
+            try:
+                from run.services import credits
+                await asyncio.to_thread(credits.credit, message.author.id, charged, 'tts_failed_restore')
+            except Exception:
+                logger.exception('실패한 TTS의 크레딧 복구 실패')
+        await record_async('tts', 'success' if audio_path else 'failure', generation=round((time.perf_counter() - t0) * 1000))
 
 
 async def _delete_message_after(message: discord.Message, seconds: int):
@@ -583,12 +598,15 @@ async def handle_tts_message(message: discord.Message):
         logger.warning("tts blocklist 체크 실패: %s", e)
 
     # 크레딧 차감 (TTS 길이 기반, 10초당 -1). 한국어 ~3 chars/sec → len/3.0 ≈ 추정 초.
+    charged = 0
     try:
         from run.services import credits as credits_service
         est_seconds = min(60.0, max(1.0, len(message.content) / 3.0))
         charge = await asyncio.to_thread(
             credits_service.debit_for_tts, message.author.id, est_seconds, 'tts',
         )
+        if charge.get('ok'):
+            charged = charge.get('charged', 0)
         # 크레딧 부족(insufficient)만 차단. 저장소 장애 등 시스템 문제는 무료 통과.
         if not charge.get('ok') and charge.get('reason') == 'insufficient':
             try:
@@ -605,7 +623,6 @@ async def handle_tts_message(message: discord.Message):
         # 크레딧 시스템 장애가 TTS 자체를 막지 않게 — 안전 fallback (무료 처리).
         logger.warning(f"TTS 크레딧 차감 실패 (무료 진행): {e}")
 
-    print(f"[TTS] {message.author.name}: {message.content[:30]}", flush=True)
 
     # TTS 메시지 자동 삭제
     auto_delete = guild_settings.get("tts_auto_delete_seconds", 0)
@@ -616,7 +633,7 @@ async def handle_tts_message(message: discord.Message):
     future = asyncio.get_running_loop().create_future()
     await tts_playback_queues[guild_id].put(future)
 
-    asyncio.create_task(_generate_tts_audio(future, message, guild_id, guild_settings))
+    asyncio.create_task(_generate_tts_audio(future, message, guild_id, guild_settings, charged))
 
 
 async def setup(bot: commands.Bot):

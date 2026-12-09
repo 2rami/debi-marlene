@@ -4,9 +4,11 @@
 봇이 서버에 초대될 때 초대자에게 DM으로 보내는 환영 메시지.
 Components V2 (LayoutView) 기반으로, 기본 설정(TTS 목소리)과 대시보드 링크를 제공.
 """
+import asyncio
+
 import discord
 
-from run.core.config import load_settings, save_settings
+from run.core.config import load_settings, update_guild_fields
 
 DASHBOARD_URL = "https://debimarlene.com"
 PROFILE_URL = "https://panel.debimarlene.com/assets/profile.webp"
@@ -40,7 +42,9 @@ class WelcomeLayoutView(discord.ui.LayoutView):
         greeting = discord.ui.TextDisplay(
             f"## 데비&마를렌\n"
             f"**{guild.name}** 서버에 초대해주셔서 감사합니다.\n"
-            f"아래에서 기본 설정을 완료하고, 대시보드에서 더 자세한 설정을 할 수 있어요."
+            f"설정 없이도 바로 `/동접`, `/전적`, `/대화`를 사용할 수 있어요.\n"
+            f"음성 채널에 들어가 `/음악` 또는 `/tts`를 실행해 보세요.\n"
+            f"알림과 음성 채널 설정은 아래 대시보드에서 이어갈 수 있어요."
         )
         thumbnail = discord.ui.Thumbnail(media=PROFILE_URL)
         section = discord.ui.Section(greeting, accessory=thumbnail)
@@ -79,16 +83,13 @@ class WelcomeLayoutView(discord.ui.LayoutView):
         selected = interaction.data["values"][0]
         guild_id = str(self.guild.id)
 
-        settings = load_settings()
-        if "guilds" not in settings:
-            settings["guilds"] = {}
-        if guild_id not in settings["guilds"]:
-            settings["guilds"][guild_id] = {}
-        settings["guilds"][guild_id]["tts_voice"] = selected
-        save_settings(settings)
+        await interaction.response.defer(ephemeral=True)
+        if not await asyncio.to_thread(update_guild_fields, guild_id, {"tts_voice": selected}):
+            await interaction.followup.send("설정을 저장하지 못했어요. 대시보드에서 다시 시도해 주세요.", ephemeral=True)
+            return
 
         voice_names = {"debi": "데비", "marlene": "마를렌"}
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"**{self.guild.name}** 서버의 TTS 기본 목소리를 **{voice_names.get(selected, selected)}**(으)로 설정했어요!",
             ephemeral=True
         )

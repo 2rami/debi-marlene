@@ -14,6 +14,9 @@
 대화 메모리: (guild_id, user_id) 단위로 SQLite 저장, 에이전트가 기억 도구로 관리
 """
 
+import asyncio
+import time
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -24,8 +27,18 @@ import re
 from run.services.chat import get_chat_client
 from run.services.chat.chat_agent_graph import build_chat_agent
 from run.utils.command_logger import log_command_usage
+from run.utils.usage_metrics import record_async
 
 logger = logging.getLogger(__name__)
+
+
+async def _private_followup(interaction, content):
+    await interaction.edit_original_response(content="요청을 실행하지 않았어요.")
+    await interaction.followup.send(content, ephemeral=True)
+    try:
+        await interaction.delete_original_response()
+    except discord.NotFound:
+        pass
 
 
 async def _safe_followup(
@@ -107,6 +120,19 @@ async def _charge_chat_or_deny(user_id) -> dict:
     return {'ok': False, 'mode': 'insufficient',
             'needed': CHAT_CREDIT_COST,
             'balance': result.get('balance', 0)}
+
+async def _restore_failed_chat(user_id, charge):
+    if charge['mode'] == 'free':
+        key = _chat_quota_key(user_id)
+        if _daily_counts.get(key, 0) > 0:
+            _daily_counts[key] -= 1
+    elif charge['mode'] == 'paid':
+        from run.services import credits
+        try:
+            await asyncio.to_thread(credits.credit, user_id, charge['charged'], 'chat_failed_restore')
+        except Exception:
+            logger.exception('실패한 대화의 크레딧 복구 실패')
+
 
 from run.core import config as _bot_config
 _IDENTITY = _bot_config.BOT_IDENTITY
@@ -272,14 +298,20 @@ class ChatCog(commands.Cog, name="대화"):
         if is_cold:
             loading_msg = await message.reply("...잠깐만, 아직 덜 일어났어.", mention_author=False)
 
-        async with message.channel.typing():
-            result = await self.chat_agent.ainvoke({
-                "user_message": user_msg,
-                "history": history,
-                "guild_id": guild_id,
-                "user_id": message.author.id,
-                "discord_channel": message.channel,
-            })
+        t0 = time.perf_counter()
+        try:
+            async with message.channel.typing():
+                result = await self.chat_agent.ainvoke({
+                    "user_message": user_msg,
+                    "history": history,
+                    "guild_id": guild_id,
+                    "user_id": message.author.id,
+                    "discord_channel": message.channel,
+                })
+
+        except Exception:
+            logger.exception("대화 모델 호출 실패")
+            result = {}
 
         response = result.get("response")
         patch_info = result.get("patch_info")
@@ -287,11 +319,13 @@ class ChatCog(commands.Cog, name="대화"):
 
         quota_tag = f" [{quota_tag_value}]"
         print(
-            f"[대화:{self.identity}] [{intent}]{quota_tag} Q: {user_msg[:30]} | A: {(response or '-')[:40]}",
+            f"[대화:{self.identity}] [{intent}]{quota_tag} response={bool(response)}",
             flush=True,
         )
 
+        asyncio.create_task(record_async("chat", "success" if response else "failure", response=round((time.perf_counter() - t0) * 1000)))
         if not response:
+            await _restore_failed_chat(message.author.id, charge)
             fail_text = "...연결이 안 돼."
             if loading_msg:
                 await loading_msg.edit(content=fail_text)
@@ -328,47 +362,6 @@ class ChatCog(commands.Cog, name="대화"):
             )
             return
 
-        guild_id = interaction.guild.id if interaction.guild else None
-        user_id = interaction.user.id
-
-        # 서버별 대화 토글 체크 — /설정의 "대화" 버튼으로 끌 수 있음
-        if interaction.guild:
-            from run.core import config
-            guild_settings = config.load_settings().get("guilds", {}).get(str(interaction.guild.id), {})
-            if not guild_settings.get("chat_enabled", True):
-                await interaction.response.send_message(
-                    "이 서버에서는 대화 기능이 꺼져 있어요. `/설정` 에서 켤 수 있어요.",
-                    ephemeral=True,
-                )
-                return
-
-        # 차단 체크 — 관리자가 이 유저의 chat 기능을 차단했으면 응답 안 함
-        try:
-            import asyncio as _aio
-            from run.services import blocklist as _bl
-            if guild_id is not None and await _aio.to_thread(
-                _bl.is_blocked, guild_id, user_id, "chat",
-            ):
-                await interaction.response.send_message(
-                    "관리자가 이 서버에서 대화 기능을 차단했어요.",
-                    ephemeral=True,
-                )
-                return
-        except Exception as e:
-            logger.warning("chat blocklist 체크 실패: %s", e)
-
-        # 무료 잔여 또는 크레딧 차감 (잔고 부족 시 거절)
-        charge = await _charge_chat_or_deny(user_id)
-        if not charge['ok']:
-            await interaction.response.send_message(
-                f"데비: ...오늘 무료 {DAILY_FREE_CHAT}번 다 썼고 크레딧도 부족해 "
-                f"(필요 {charge['needed']} · 보유 {charge['balance']}).\n"
-                f"마를렌: ...매일 출석체크 +10, 연속 3일 +30, 7일 +100. "
-                f"https://debimarlene.com",
-                ephemeral=True,
-            )
-            return
-
         # 프롬프트 인젝션
         if _injection_patterns.search(message):
             await interaction.response.send_message(
@@ -379,6 +372,44 @@ class ChatCog(commands.Cog, name="대화"):
 
         # 3초 내 응답 필수 → defer로 "생각 중" 표시
         await interaction.response.defer()
+
+        guild_id = interaction.guild.id if interaction.guild else None
+        user_id = interaction.user.id
+
+        # 서버별 대화 토글 체크 — /설정의 "대화" 버튼으로 끌 수 있음
+        if interaction.guild:
+            from run.core import config
+            guild_settings = await asyncio.to_thread(config.get_guild_settings, interaction.guild.id)
+            if not guild_settings.get("chat_enabled", True):
+                await _private_followup(interaction,
+                    "이 서버에서는 대화 기능이 꺼져 있어요. `/설정` 에서 켤 수 있어요.",
+                )
+                return
+
+        # 차단 체크 — 관리자가 이 유저의 chat 기능을 차단했으면 응답 안 함
+        try:
+            import asyncio as _aio
+            from run.services import blocklist as _bl
+            if guild_id is not None and await _aio.to_thread(
+                _bl.is_blocked, guild_id, user_id, "chat",
+            ):
+                await _private_followup(interaction,
+                    "관리자가 이 서버에서 대화 기능을 차단했어요.",
+                )
+                return
+        except Exception as e:
+            logger.warning("chat blocklist 체크 실패: %s", e)
+
+        # 무료 잔여 또는 크레딧 차감 (잔고 부족 시 거절)
+        charge = await _charge_chat_or_deny(user_id)
+        if not charge['ok']:
+            await _private_followup(interaction,
+                f"데비: ...오늘 무료 {DAILY_FREE_CHAT}번 다 썼고 크레딧도 부족해 "
+                f"(필요 {charge['needed']} · 보유 {charge['balance']}).\n"
+                f"마를렌: ...매일 출석체크 +10, 연속 3일 +30, 7일 +100. "
+                f"https://debimarlene.com",
+            )
+            return
 
         # DM에서 /대화 사용 시 웹패널 DM 목록에 뜨도록 사용자 정보 저장.
         # 슬래시는 interaction이라 on_message를 트리거하지 않아
@@ -416,6 +447,7 @@ class ChatCog(commands.Cog, name="대화"):
         key = _history_key(guild_id, user_id)
         history = _histories.get(key, [])
 
+        t0 = time.perf_counter()
         try:
             result = await self.chat_agent.ainvoke({
                 "user_message": message,
@@ -426,8 +458,7 @@ class ChatCog(commands.Cog, name="대화"):
             })
         except Exception as e:
             logger.error("슬래시 /대화 실행 실패: %s", e)
-            await _safe_followup(interaction, "...연결이 안 돼.")
-            return
+            result = {}
 
         response = result.get("response")
         elapsed = result.get("elapsed", 0.0)
@@ -441,11 +472,13 @@ class ChatCog(commands.Cog, name="대화"):
         quota_tag = f" [{quota_tag_value}]"
         print(
             f"[/대화] {elapsed:.1f}s{intent_tag}{ctx_tag}{mem_tag}{quota_tag} "
-            f"| Q: {message[:30]} | A: {(response or '-')[:40]}",
+            f"| response={bool(response)}",
             flush=True,
         )
 
+        asyncio.create_task(record_async("chat", "success" if response else "failure", response=round((time.perf_counter() - t0) * 1000)))
         if not response:
+            await _restore_failed_chat(user_id, charge)
             await _safe_followup(interaction, "...연결이 안 돼.")
             return
 

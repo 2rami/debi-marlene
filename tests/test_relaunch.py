@@ -1,0 +1,131 @@
+"""Offline release checks; all writes target a fresh temporary SQLite database."""
+import asyncio
+import os
+import tempfile
+import threading
+import unittest
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+
+from flask import Flask
+from run.core import store
+from run.cogs.stats import _persist_stats, KST
+from run.cogs.chat import _restore_failed_chat
+from run.core.bot import _persist_gateway_snapshot
+from run.services import credits
+from run.services.patchnote_service import PatchNoteChecker
+from run.utils.usage_metrics import record
+from dashboard.backend.routes.credits import credits_bp
+from dashboard.backend.routes.credits_topup import credits_topup_bp
+
+
+class RelaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='relaunch-test-')
+        self.env = patch.dict(os.environ, {'STORE_CREATE': '1', 'CREDIT_TOPUP_ENABLED': '0', 'FLASK_ENV': 'production', 'TOSS_SECRET_KEY': ''})
+        self.env.start()
+        self.store = patch.multiple(store, DB_PATH=os.path.join(self.tmp.name, 'isolated.db'), _local=threading.local(), _schema_ready_pid=None)
+        self.store.start()
+        self.db = store.client()
+        self.app = Flask(__name__)
+        self.app.secret_key = 'offline-unit-tests'
+        self.app.register_blueprint(credits_bp, url_prefix='/api/credits')
+        self.app.register_blueprint(credits_topup_bp, url_prefix='/api/credits/topup')
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as session:
+            session['user'] = {'id': 'local-test-user'}
+
+    def tearDown(self):
+        conn = getattr(store._local, 'conn', None)
+        if conn:
+            conn.close()
+        self.store.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_stats_keep_settings_and_count_daily_unique_members(self):
+        day = datetime.now(KST).date().isoformat()
+        ref = self.db.collection('guilds').document('1')
+        ref.set({'chat_enabled': True, 'notification_settings': {'patchNote': {'enabled': True}}})
+        _persist_stats({'1': {day: {'u': (2, 'A')}}}, {}, {'1': 7})
+        ref.update({'chat_enabled': False})
+        _persist_stats({'1': {day: {'u': (3, 'A'), 'v': (1, 'B')}}}, {}, {'1': 7})
+        value = ref.get().to_dict()
+        self.assertFalse(value['chat_enabled'])
+        self.assertTrue(value['notification_settings']['patchNote']['enabled'])
+        self.assertEqual(value['stats']['daily'][day]['messages'], 6)
+        self.assertEqual(value['stats']['daily'][day]['active_users'], 2)
+        self.assertEqual(value['stats']['members']['u']['messages'], 5)
+
+    def test_gateway_snapshot_preserves_settings(self):
+        ref = self.db.collection('guilds').document('1')
+        ref.set({'chat_enabled': False, 'stats': {'daily': {}}})
+        _persist_gateway_snapshot([{'id': '1', 'name': 'test', 'members': 7, 'joined_at': '2026-12-09'}])
+        self.assertFalse(ref.get().to_dict()['chat_enabled'])
+        self.assertEqual(ref.get().to_dict()['멤버수'], 7)
+        self.assertEqual(self.db.collection('operations').document('gateway').get().to_dict()['server_count'], 1)
+
+    def test_failed_chat_restores_credits(self):
+        credits.credit('local-test-user', 2, 'test')
+        charge = credits.debit('local-test-user', 2, 'chat_message')
+        self.assertTrue(charge['ok'])
+        asyncio.run(_restore_failed_chat('local-test-user', {'mode': 'paid', 'charged': charge['charged']}))
+        self.assertEqual(credits.get_balance('local-test-user')['personal'], 2)
+
+    def test_credit_denials_and_latency_are_aggregates(self):
+        self.assertFalse(credits.debit('local-test-user', 2, 'chat_message')['ok'])
+        self.assertFalse(credits.debit('another-test-user', 2, 'chat_message')['ok'])
+        record('chat', 'success', response=4000)
+        doc = self.db.collection('usage_metrics').document(datetime.now(KST).date().isoformat() + '_chat').get().to_dict()
+        self.assertEqual(doc['credit_denied'], 2)
+        self.assertEqual(doc['success'], 1)
+        self.assertEqual(doc['response_sum_ms'], 4000)
+        self.assertNotIn('user_id', doc)
+
+    def test_topup_explicit_rollout_and_betting_retired(self):
+        with patch.dict(os.environ, {'TOSS_SECRET_KEY': 'live_unused_test_placeholder'}):
+            self.assertFalse(self.client.get('/api/credits/topup/packages').json['available'])
+            self.assertEqual(self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).status_code, 503)
+        self.assertEqual(self.client.post('/api/credits/gacha', json={'bet': 5}).status_code, 410)
+        with patch.dict(os.environ, {'TOSS_SECRET_KEY': 'test_unused_test_placeholder', 'CREDIT_TOPUP_ENABLED': '1', 'FLASK_ENV': 'production'}):
+            self.assertFalse(self.client.get('/api/credits/topup/packages').json['available'])
+            self.assertEqual(self.client.post('/api/credits/topup/webhook', json={}).status_code, 503)
+        with patch.dict(os.environ, {'TOSS_SECRET_KEY': 'test_unused_test_placeholder', 'CREDIT_TOPUP_ENABLED': '1', 'FLASK_ENV': 'development'}):
+            packages = self.client.get('/api/credits/topup/packages').json
+            self.assertTrue(packages['available'])
+            self.assertEqual([p['krw'] for p in packages['packages']], [1000, 5000])
+            one = self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).json
+            two = self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).json
+            self.assertNotEqual(one['orderId'], two['orderId'])
+            self.assertEqual(one['amount'], 1000)
+            # Only simulate a legitimate successful provider response; no provider requests are sent.
+            response = SimpleNamespace(ok=True, json=lambda: {'status': 'DONE', 'orderId': one['orderId'], 'totalAmount': 1000})
+            with patch('dashboard.backend.routes.credits_topup.requests.post', return_value=response):
+                for _ in range(2):
+                    r = self.client.post('/api/credits/topup/confirm', json={'orderId': one['orderId'], 'paymentKey': 'test-payment'})
+                    self.assertEqual(r.status_code, 200)
+            self.assertEqual(credits.get_balance('local-test-user')['personal'], 100)
+            cancel_response = SimpleNamespace(ok=True)
+            with patch('dashboard.backend.routes.credits_topup.requests.post', return_value=cancel_response):
+                refunded = self.client.post('/api/credits/topup/refund', json={'orderId': one['orderId']})
+                self.assertEqual(refunded.status_code, 200)
+                self.assertTrue(refunded.json['ok'])
+            self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
+    def test_patchnote_one_delivery_per_channel_and_post(self):
+        ref = self.db.collection('guilds').document('1')
+        ref.set({'notification_settings': {'patchNote': {'enabled': True}}})
+        channel = SimpleNamespace(guild=SimpleNamespace(id=1, name='Local Test'), id=2, name='test', send=AsyncMock())
+        checker = PatchNoteChecker(None)
+        post = {'id': '3', 'title': 'Test', 'description': 'Test update', 'url': 'https://example.invalid/3'}
+        async def run():
+            self.assertTrue(await checker.send_notification(channel, post))
+            self.assertTrue(await checker.send_notification(channel, post))
+        asyncio.run(run())
+        self.assertEqual(channel.send.await_count, 1)
+        self.assertTrue(ref.get().to_dict()['notification_settings']['patchNote']['enabled'])
+
+
+if __name__ == '__main__':
+    unittest.main()

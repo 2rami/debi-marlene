@@ -39,7 +39,7 @@ export interface RefundResponse {
 
 export const topupApi = {
   packages: () =>
-    api.get<{ packages: TopupPackage[] }>('/credits/topup/packages').then(r => r.data.packages),
+    api.get<{ packages: TopupPackage[]; available: boolean }>('/credits/topup/packages').then(r => r.data),
   checkout: (packageId: string) =>
     api.post<CheckoutResponse>('/credits/topup/checkout', { package_id: packageId }).then(r => r.data),
   confirm: (paymentKey: string, orderId: string) =>

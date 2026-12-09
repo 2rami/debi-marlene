@@ -1,0 +1,1 @@
+{"rules":[{"match":"model.layers.N.self_attn.*_proj","mode":"lora","rank":16}]}

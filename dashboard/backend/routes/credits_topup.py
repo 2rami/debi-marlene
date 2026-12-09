@@ -19,7 +19,7 @@ import base64
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from uuid import uuid4
 from functools import wraps
 
 import requests
@@ -42,8 +42,6 @@ TOSS_API_URL = 'https://api.tosspayments.com/v1'
 TOPUP_PACKAGES = {
     'pkg_1k':  {'krw': 1000,  'credits': 100,  'label': '100 크레딧',          'bonus': 0},
     'pkg_5k':  {'krw': 5000,  'credits': 600,  'label': '600 크레딧 (+20%)',   'bonus': 20},
-    'pkg_10k': {'krw': 10000, 'credits': 1300, 'label': '1,300 크레딧 (+30%)', 'bonus': 30},
-    'pkg_30k': {'krw': 30000, 'credits': 4500, 'label': '4,500 크레딧 (+50%)', 'bonus': 50},
 }
 
 
@@ -82,21 +80,19 @@ def _toss_get_payment(payment_key: str) -> dict | None:
 
 
 def _topup_live_ready() -> bool:
-    """프로덕션에서 테스트 키로 무료 크레딧을 무한 충전하는 악용을 차단.
-    라이브 키(live_)이거나 개발 환경(FLASK_ENV=development)일 때만 충전 허용한다.
-    테스트 키는 결제 금액이 0원이라, 프로덕션에 노출되면 누구나 테스트카드로 공짜 적립이 가능하다."""
-    secret = os.getenv('TOSS_SECRET_KEY', '') or ''
-    if secret.startswith('live_'):
-        return True
-    if os.getenv('FLASK_ENV') == 'development':
-        return True
-    return False
+    secret = os.getenv('TOSS_SECRET_KEY', '')
+    if os.getenv('CREDIT_TOPUP_ENABLED') != '1':
+        return False
+    return secret.startswith('live_') or (
+        os.getenv('FLASK_ENV') == 'development' and secret.startswith('test_')
+    )
 
 
 @credits_topup_bp.route('/packages', methods=['GET'])
 def packages():
     """충전 패키지 목록 (비로그인도 조회 가능 — 가격 안내용)."""
     return jsonify({
+        'available': _topup_live_ready(),
         'packages': [
             {'id': pid, 'krw': p['krw'], 'credits': p['credits'],
              'label': p['label'], 'bonus': p['bonus']}
@@ -119,8 +115,7 @@ def checkout():
         return jsonify({'error': 'invalid_package'}), 400
 
     user_id = str(user['id'])
-    ts = int(datetime.now(timezone.utc).timestamp())
-    order_id = f'topup_{user_id}_{pkg_id}_{ts}'
+    order_id = f'topup_{uuid4().hex}'
 
     res = credits_service.create_topup_order(
         user_id, order_id, pkg_id, pkg['krw'], pkg['credits'])
@@ -185,14 +180,20 @@ def confirm():
         return jsonify({'error': err.get('message', 'payment_failed'),
                         'code': err.get('code')}), 400
 
+    approved = resp.json()
+    if (approved.get('status') != 'DONE' or approved.get('orderId') != order_id
+            or approved.get('totalAmount') != amount):
+        logger.error('Toss approval result did not match the order: %s', order_id)
+        return jsonify({'error': 'payment_verification_failed'}), 502
+
     # 승인 성공(=결제 완료, 돈 수취) → 멱등 적립.
     res = credits_service.apply_topup(order_id, payment_key=payment_key)
     if not res.get('ok'):
         # 결제는 성공했으나 적립 실패. webhook 이 백업 경로지만 best-effort 이고
         # 저장소 상관 장애면 함께 실패할 수 있어 자동 복구가 보장되지 않는다.
         # 수동 복구를 위해 결제 정보를 로깅하고 주문에 적립실패(paid_unapplied)를 마킹한다.
-        logger.error('CRITICAL apply_topup failed after PAID: order=%s paymentKey=%s res=%s '
-                     '-- manual credit needed', order_id, payment_key, res)
+        logger.error('CRITICAL apply_topup failed after PAID: order=%s res=%s '
+                     '-- manual credit needed', order_id, res)
         try:
             credits_service.mark_topup_apply_failed(order_id, payment_key)
         except Exception:
@@ -211,6 +212,8 @@ def confirm():
 @credits_topup_bp.route('/webhook', methods=['POST'])
 def webhook():
     """Toss PAYMENT_STATUS_CHANGED. 서명이 없으므로 paymentKey 재조회로 검증."""
+    if not _topup_live_ready():
+        return jsonify({'status': 'unavailable'}), 503
     data = request.get_json(silent=True) or {}
     event_type = data.get('eventType')
     if event_type != 'PAYMENT_STATUS_CHANGED':
@@ -229,7 +232,7 @@ def webhook():
 
     # webhook payload 를 신뢰하지 않고 Toss 에 실제 상태를 재조회.
     verified = _toss_get_payment(payment_key)
-    if not verified or verified.get('orderId') != order_id:
+    if not verified or verified.get('orderId') != order_id or verified.get('totalAmount') != order.get('krw'):
         logger.warning('webhook verify mismatch: order=%s', order_id)
         return jsonify({'status': 'verify_failed'}), 200
 

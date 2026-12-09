@@ -23,6 +23,10 @@ GCP Compute Engine VM 은 2026-08-25 에 삭제됐다. Docker·Artifact Registry
 - 포트: dashboard 8081 / webpanel 8080 / Caddy 8090. 봇은 포트를 안 쓴다(Discord 아웃바운드).
 - `dashboard/frontend/public/google046aee18f88daa1e.html` 을 지우면 Search Console 소유권이
   풀린다. 프론트 배포 타겟이 이 파일의 존재를 검사하고 없으면 멈춘다.
+- ★**봇 배포 전에 `git pull`.** 미니의 자동 수리(`~/work/debi-autofix`, launchd `com.geono.debimarlene-autofix`,
+  한 시간마다)가 봇 로그에서 처음 보는 오류를 고쳐 바뀐 파일만 라이브에 올리고 봇을 다시 띄운 뒤 main 에 커밋을 올린다.
+  당기지 않고 `make deploy-bot` 하면 `rsync --delete` 가 자동으로 고친 것을 옛 판으로 덮는다.
+  자동 수리 커밋은 작성자 `debi-autofix` 다.
 
 ## 자주 쓰는 명령
 | 작업 | 명령 |

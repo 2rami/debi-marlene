@@ -23,6 +23,17 @@ class UtilityCog(commands.Cog, name="기타"):
         """슬래시 명령어를 클릭 칩(App Command Mention)으로. sync 전/미등록이면 코드 텍스트로 폴백."""
         return self.bot.command_mentions.get(name, f"`/{name}`")
 
+    @app_commands.command(name="쿠폰", description="사용 기간 내 이터널 리턴 쿠폰과 보상을 확인합니다")
+    async def coupons(self, interaction: discord.Interaction):
+        from run.views.coupon_view import CouponView
+        await interaction.response.defer(ephemeral=True)
+        try:
+            view = await CouponView.create(interaction.user.id)
+            await interaction.followup.send(view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:
+            print(f"[쿠폰] 목록 조회 실패: {type(exc).__name__}", flush=True)
+            await interaction.followup.send("쿠폰 목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.", ephemeral=True)
+
     @commands.command(name="핑")
     async def ping(self, ctx: commands.Context):
         """봇 상태 확인 (프리픽스 명령어)"""
@@ -74,7 +85,8 @@ class UtilityCog(commands.Cog, name="기타"):
                 f"{self._cmd('전적')} — 플레이어 전적 검색\n"
                 f"{self._cmd('통계')} — 캐릭터별 통계 (다이아+)\n"
                 f"{self._cmd('시즌')} — 현재 시즌 정보\n"
-                f"{self._cmd('동접')} — 현재 동접자 수"
+                f"{self._cmd('동접')} — 현재 동접자 수\n"
+                f"{self._cmd('쿠폰')} — 사용 기간 내 쿠폰·보상·마감 시간"
             ),
             inline=False,
         )

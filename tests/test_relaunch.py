@@ -18,6 +18,8 @@ from run.services.patchnote_service import PatchNoteChecker
 from run.utils.usage_metrics import record
 from dashboard.backend.routes.credits import credits_bp
 from dashboard.backend.routes.credits_topup import credits_topup_bp
+from dashboard.backend.routes.me import me_bp
+from run.services.operations import report, gateway_summary
 
 
 class RelaunchTests(unittest.TestCase):
@@ -32,6 +34,7 @@ class RelaunchTests(unittest.TestCase):
         self.app.secret_key = 'offline-unit-tests'
         self.app.register_blueprint(credits_bp, url_prefix='/api/credits')
         self.app.register_blueprint(credits_topup_bp, url_prefix='/api/credits/topup')
+        self.app.register_blueprint(me_bp, url_prefix='/api/me')
         self.client = self.app.test_client()
         with self.client.session_transaction() as session:
             session['user'] = {'id': 'local-test-user'}
@@ -112,6 +115,33 @@ class RelaunchTests(unittest.TestCase):
                 self.assertEqual(refunded.status_code, 200)
                 self.assertTrue(refunded.json['ok'])
             self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
+    def test_operations_report_owner_only_and_aggregated(self):
+        now = datetime.now(KST)
+        ts = now.isoformat()
+        self.db.collection('operations').document('gateway').set({'server_count': 3, 'member_count': 42, 'updated_at': ts})
+        for n in range(2):
+            self.db.collection('command_logs').document(str(n)).set({'timestamp': ts, 'command_name': '대화', 'user_id': 'private-id', 'guild_id': 'private-guild', 'args': {'text': 'private text'}})
+            self.db.collection('churn_feedback').document(str(n)).set({'timestamp': ts, 'guild_id': 'private-guild', 'reasons': ['not_working']})
+        self.db.collection('topup_orders').document('paid').set({'created_at': ts, 'completed_at': ts, 'status': 'completed', 'krw': 1000, 'payment_key': 'private-payment'})
+        record('voice', 'success', first_audio=800)
+        with patch.dict(os.environ, {'OWNER_ID': 'another-user'}):
+            self.assertEqual(self.client.get('/api/me/operations').status_code, 403)
+        with patch.dict(os.environ, {'OWNER_ID': 'local-test-user'}):
+            response = self.client.get('/api/me/operations?days=7')
+            self.assertEqual(response.status_code, 200)
+            data = response.json
+            self.assertEqual(data['activity'], {'commands': 2, 'users': 1, 'guilds': 1})
+            self.assertEqual(data['churn']['answered_guilds'], 1)
+            self.assertEqual(data['churn']['reasons'], [{'name': 'not_working', 'count': 1}])
+            self.assertEqual(data['payments']['completed_krw'], 1000)
+            self.assertEqual(data['reliability'][0]['timings'][0]['mean_ms'], 800)
+            self.assertNotIn('private-', response.get_data(as_text=True))
+            self.assertEqual(response.headers['Cache-Control'], 'private, no-store')
+        with self.client.session_transaction() as session:
+            session.clear()
+        self.assertEqual(self.client.get('/api/me/operations').status_code, 401)
+        self.assertEqual(gateway_summary(now)['server_count'], 3)
 
     def test_patchnote_one_delivery_per_channel_and_post(self):
         ref = self.db.collection('guilds').document('1')

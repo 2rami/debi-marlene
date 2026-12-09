@@ -245,6 +245,15 @@ def discord_bot_request(endpoint, method='GET', data=None):
 
     return response
 
+@servers_bp.route('/public/overview')
+def public_overview():
+    from run.services.operations import gateway_summary
+    summary = gateway_summary()
+    response = jsonify({'gateway': summary if summary and not summary['stale'] else None})
+    response.headers['Cache-Control'] = 'public, max-age=60'
+    return response
+
+
 _PUBLIC_GUILDS_CACHE = {'data': None, 'fetched_at': 0.0}
 _PUBLIC_GUILDS_TTL = 300  # 5분 — Discord rate limit + 포폴 사이트 트래픽 보호
 

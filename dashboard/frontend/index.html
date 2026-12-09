@@ -17,7 +17,7 @@
       // adsbygoogle 스크립트가 로드되기 전에 pauseAdRequests=1 을 박아둬야 첫 광고 요청 자체를 막음.
       (function () {
         var p = window.location.pathname;
-        if (p.indexOf('/portfolio/') === 0 || p === '/chat') {
+        if (p.indexOf('/portfolio/') === 0 || p.indexOf('/me/operations') === 0 || p === '/chat') {
           window.adsbygoogle = window.adsbygoogle || [];
           window.adsbygoogle.pauseAdRequests = 1;
         }

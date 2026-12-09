@@ -1,4 +1,5 @@
 import Header from '../components/common/Header'
+import BotScale from '../components/common/BotScale'
 import { motion } from 'framer-motion'
 import { useTheme } from '../contexts/ThemeContext'
 
@@ -70,7 +71,7 @@ export default function BotGuide() {
               <p className="mt-2">게임 전적 검색, AI 캐릭터 음성 합성(TTS), 음악 재생, 노래 퀴즈, 환영/퇴장 메시지, YouTube 채널 알림 등의 기능을 제공합니다.</p>
             </QA>
             <QA q="봇은 어떤 서버에서 사용되나요?" delay={0.05}>
-              <p>이터널 리턴 게임을 플레이하는 한국어 Discord 서버들에서 주로 사용됩니다. 현재 약 100개 서버, 11,000명 이상의 유저가 이용 중입니다.</p>
+              <p>이터널 리턴 게임을 플레이하는 한국어 Discord 서버들에서 주로 사용됩니다. <BotScale /></p>
             </QA>
             <QA q="봇의 기능을 관리하는 웹 대시보드가 있나요?" delay={0.1}>
               <p>네. <strong>debimarlene.com</strong>에서 Discord OAuth2 로그인 후 서버별 봇 설정을 관리할 수 있습니다. TTS 음성 선택, 환영 메시지 설정, 퀴즈 곡 관리 등이 가능합니다.</p>

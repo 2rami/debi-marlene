@@ -1,4 +1,5 @@
 import Header from '../../components/common/Header'
+import BotScale from '../../components/common/BotScale'
 import { useTheme } from '../../contexts/ThemeContext'
 import { FadeIn, QA, Section } from '../../components/guide/GuideElements'
 
@@ -86,7 +87,7 @@ export default function GuideAbout() {
           <Section title="운영 · 문의" color="#34a853" delay={0.2}>
             <QA q="얼마나 많은 곳에서 쓰고 있나요?">
               <p>
-                Debi &amp; Marlene은 현재 약 100개 서버에서 11,000명이 넘는 이용자와 함께 운영되고 있습니다. 여러 커뮤니티가
+                <BotScale /> 여러 커뮤니티가
                 매일 쓰는 만큼 안정적인 동작을 우선에 두고, 게임 시즌 변화나 사용자 피드백에 맞춰 기능을 꾸준히 다듬고 있습니다.
                 특정 캐릭터 수치나 현재 시즌 번호처럼 자주 바뀌는 정보는 이 페이지에 박제하지 않고, 봇 명령어로 그때그때
                 최신값을 확인하도록 안내합니다.

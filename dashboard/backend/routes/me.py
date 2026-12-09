@@ -20,6 +20,8 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from run.core import store  # noqa: E402
+from run.services.operations import report  # noqa: E402
+from dashboard.backend.routes.credits_topup import _topup_live_ready  # noqa: E402
 
 logger = logging.getLogger(__name__)
 me_bp = Blueprint('me', __name__)
@@ -81,3 +83,17 @@ def feed():
     except Exception as e:
         logger.exception('feed query 실패')
         return jsonify({'error': str(e)}), 500
+
+
+@me_bp.route('/operations')
+@owner_required
+def operations():
+    days = request.args.get('days', 30, type=int)
+    if days not in (7, 30):
+        return jsonify({'error': 'invalid_period'}), 400
+    data = report(days)
+    data['payments']['available'] = _topup_live_ready()
+    data['payments']['provider_configured'] = os.getenv('TOSS_SECRET_KEY', '').startswith('live_')
+    response = jsonify(data)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response

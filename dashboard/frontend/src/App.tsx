@@ -47,6 +47,7 @@ import PageMotionCatalog from './pages/PortfolioNexon2026/PageMotionCatalog'
 import PageSionic from './pages/PortfolioNexon2026/PageSionic'
 import PageKokone from './pages/PortfolioNexon2026/PageKokone'
 import Feed from './pages/Feed'
+import Operations from './pages/Operations'
 import Settings from './pages/Settings'
 import WhoAmI from './pages/WhoAmI'
 import NotFound from './pages/NotFound'
@@ -65,7 +66,7 @@ function ScrollToTop() {
 function GAPageTracker() {
   const { pathname, search } = useLocation()
   useEffect(() => {
-    trackPageView(pathname + search)
+    if (!pathname.startsWith('/me/operations')) trackPageView(pathname + search)
   }, [pathname, search])
   return null
 }
@@ -75,7 +76,7 @@ function GAPageTracker() {
 function AdsRouteGate() {
   const { pathname } = useLocation()
   useEffect(() => {
-    const isAdFree = pathname.startsWith('/portfolio/') || pathname === '/chat'
+    const isAdFree = pathname.startsWith('/portfolio/') || pathname.startsWith('/me/operations') || pathname === '/chat'
     if (!isAdFree) {
       resumeAds()
       return
@@ -94,13 +95,15 @@ function AdsRouteGate() {
 
 // 앱 부팅 시 1회 GA 초기화. consent === granted + PROD + 측정 ID 모두 만족해야 실제 로드.
 function GABootstrap() {
+  const { pathname } = useLocation()
   useEffect(() => {
-    initGA()
-  }, [])
+    if (!pathname.startsWith('/me/operations')) initGA()
+  }, [pathname])
   return null
 }
 
 function App() {
+  const { pathname } = useLocation()
   return (
     <ThemeProvider>
     <AuthProvider>
@@ -161,10 +164,11 @@ function App() {
 
           {/* Owner-only hidden route — backend owner_required gate */}
           <Route path="/me/feed" element={<Feed />} />
+          <Route path="/me/operations" element={<Operations />} />
 
           <Route path="*" element={<NotFound />} />
         </Routes>
-        <CookieConsent />
+        {!pathname.startsWith('/me/operations') && <CookieConsent />}
       </div>
     </AuthProvider>
     </ThemeProvider>

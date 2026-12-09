@@ -15,13 +15,8 @@ export default function TopupSuccess() {
       const paymentKey = searchParams.get('paymentKey')
       const portone = searchParams.get('provider') === 'portone' || searchParams.has('paymentId')
       const orderId = searchParams.get(portone ? 'paymentId' : 'orderId')
-      if (portone && searchParams.get('code')) {
-        setError('결제가 완료되지 않았습니다.')
-        setLoading(false)
-        return
-      }
       if (!orderId || (!portone && !paymentKey)) {
-        setError('결제 정보가 올바르지 않습니다.')
+        setError(portone && searchParams.get('code') ? '결제가 완료되지 않았습니다.' : '결제 정보가 올바르지 않습니다.')
         setLoading(false)
         return
       }
@@ -34,7 +29,7 @@ export default function TopupSuccess() {
           setError('결제 확인에 실패했습니다.')
         }
       } catch {
-        setError('결제 확인에 실패했습니다. 잠시 후 잔고를 확인해 주세요.')
+        setError(portone && searchParams.get('code') ? '결제가 완료되지 않았습니다.' : '결제 확인에 실패했습니다. 잠시 후 잔고를 확인해 주세요.')
       } finally {
         setLoading(false)
       }

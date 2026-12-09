@@ -190,7 +190,12 @@ def _confirm_portone(order_id, order):
         return jsonify({'error': 'payment_lookup_failed'}), 502
     if not portone.matches(order_id, order, payment):
         return jsonify({'error': 'payment_verification_failed'}), 400
-    if payment.get('status') != 'PAID':
+    status = payment.get('status')
+    if status != 'PAID':
+        if status == 'FAILED':
+            credits_service.mark_topup_canceled(order_id, 'payment_failed')
+        elif status == 'CANCELLED':
+            credits_service.mark_topup_canceled(order_id)
         return jsonify({'error': 'payment_not_completed'}), 409
     return _apply_verified_topup(order_id, order_id)
 
@@ -320,6 +325,8 @@ def portone_webhook():
         return jsonify({'status': 'verification_failed'}), 400
     if payment.get('status') == 'PAID' and order.get('status') == 'pending':
         return _apply_verified_topup(order_id, order_id)
+    if payment.get('status') == 'FAILED' and order.get('status') == 'pending':
+        credits_service.mark_topup_canceled(order_id, 'payment_failed')
     if payment.get('status') in ('CANCELLED', 'PARTIAL_CANCELLED'):
         if order.get('status') == 'refund_pending' and payment.get('status') == 'CANCELLED':
             credits_service.finish_reserved_refund(order_id, 'refunded')

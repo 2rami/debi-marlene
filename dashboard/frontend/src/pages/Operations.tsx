@@ -19,7 +19,7 @@ interface Report {
 const reasons: Record<string, string> = { no_feature: '기능 부족', not_working: '작동 문제', not_needed: '더 이상 필요 없음', too_complex: '사용법 어려움', etc: '기타' }
 const features: Record<string, string> = { chat: '대화', voice: '실시간 음성', tts: 'TTS' }
 const stages: Record<string, string> = { response: '응답', first_text: '첫 글자', first_audio: '첫 소리', asr: '받아쓰기', generation: '합성' }
-const statuses: Record<string, string> = { pending: '승인 대기', completed: '완료', refunded: '환불', canceled: '취소', refund_failed: '환불 실패', refund_pending: '환불 확인 대기', refund_review: '환불 대사 필요', checkout_failed: '결제창 생성 실패' }
+const statuses: Record<string, string> = { pending: '승인 대기', completed: '완료', refunded: '환불', canceled: '취소', refund_failed: '환불 실패', refund_pending: '환불 확인 대기', refund_review: '환불 대사 필요', checkout_failed: '결제창 생성 실패', payment_failed: '결제 실패·중단' }
 const fmt = (n: number) => n.toLocaleString('ko-KR')
 
 function Values({ rows }: { rows: [string, string | number][] }) {

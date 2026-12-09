@@ -179,6 +179,28 @@ class RelaunchTests(unittest.TestCase):
                 self.assertEqual(credits.get_topup_order(order_id)['status'], 'refunded')
                 self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
 
+    def test_portone_failed_checkout_does_not_credit(self):
+        config = {
+            'CREDIT_PAYMENT_PROVIDER': 'portone', 'CREDIT_TOPUP_ENABLED': '1',
+            'PORTONE_STORE_ID': 'test-store', 'PORTONE_CHANNEL_KEY': 'test-channel',
+            'PORTONE_CHANNEL_TYPE': 'TEST', 'PORTONE_API_SECRET': 'local-fixture', 'FLASK_ENV': 'development',
+        }
+        with patch.dict(os.environ, config):
+            with patch.object(portone, 'pre_register'):
+                order_ids = [self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).json['orderId'] for _ in range(2)]
+            def failed_payment(order_id, order):
+                return {'id': order_id, 'storeId': 'test-store', 'version': 'V2',
+                        'currency': 'KRW', 'amount': {'total': 1000},
+                        'channel': {'key': 'test-channel', 'type': 'TEST'}, 'status': 'FAILED'}
+            with patch.object(portone, 'fetch', side_effect=failed_payment):
+                result = self.client.post('/api/credits/topup/confirm', json={'orderId': order_ids[0]})
+                self.assertEqual(result.status_code, 409)
+                event = {'type': 'Transaction.Failed', 'data': {'paymentId': order_ids[1]}}
+                self.assertEqual(self.client.post('/api/credits/topup/portone/webhook', json=event).status_code, 200)
+            for order_id in order_ids:
+                self.assertEqual(credits.get_topup_order(order_id)['status'], 'payment_failed')
+            self.assertEqual(credits.get_balance('local-test-user')['personal'], 0)
+
     def test_portone_refund_waits_for_confirmed_cancellation(self):
         config = {
             'CREDIT_PAYMENT_PROVIDER': 'portone', 'CREDIT_TOPUP_ENABLED': '1',

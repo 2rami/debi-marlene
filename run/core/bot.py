@@ -657,23 +657,9 @@ async def on_guild_join(guild: discord.Guild):
     welcomed_guilds.add(guild.id)
     welcome_timestamps[guild.id] = current_time
 
-    # 삭제됨 상태인 서버라면 상태 초기화
-    if guild_id_str in settings.get("guilds", {}) and settings["guilds"][guild_id_str].get("STATUS") == "삭제됨":
-        # 삭제됨 상태와 관련 필드들 제거하여 정상 상태로 복구
-        guild_settings = settings["guilds"][guild_id_str].copy()
-        guild_settings.pop("STATUS", None)
-        guild_settings.pop("REMOVED_AT", None)
+    if is_reinvited:
+        config.restore_guild_settings(guild.id, guild_name=guild.name)
         print(f"[갱신] 삭제됨 상태 초기화: {guild.name} (ID: {guild.id})", flush=True)
-
-        # 업데이트된 설정으로 저장
-        config.save_guild_settings(
-            guild.id,
-            guild_name=guild.name,
-            announcement_id=guild_settings.get("ANNOUNCEMENT_CHANNEL_ID"),
-            announcement_channel_name=guild_settings.get("ANNOUNCEMENT_CHANNEL_NAME"),
-            chat_id=guild_settings.get("CHAT_CHANNEL_ID"),
-            chat_channel_name=guild_settings.get("CHAT_CHANNEL_NAME")
-        )
     else:
         # settings.json에 새로운 서버 정보 추가 (자동 설정 없이)
         config.save_guild_settings(
@@ -684,7 +670,7 @@ async def on_guild_join(guild: discord.Guild):
     # Audit Log에서 봇을 초대한 사람 찾기
     inviter = None
     try:
-        async for entry in guild.audit_log(action=discord.AuditLogAction.bot_add, limit=5):
+        async for entry in guild.audit_logs(action=discord.AuditLogAction.bot_add, limit=5):
             if entry.target and entry.target.id == bot.user.id:
                 inviter = entry.user
                 break

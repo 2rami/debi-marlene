@@ -97,6 +97,10 @@ class LiveSession:
         self._turn: Optional[asyncio.Task] = None
         self._warm = asyncio.create_task(speech.warm(self.http))
 
+    async def wait_warm(self, timeout: float = 20) -> None:
+        """「말 걸면 돼」는 모델을 다 올린 뒤에 보낸다 — 먼저 보내면 첫 말이 6초 로딩에 묻힌다."""
+        await asyncio.wait({self._warm}, timeout=timeout)
+
     async def close(self) -> None:
         self._warm.cancel()
         self._cancel_turn()

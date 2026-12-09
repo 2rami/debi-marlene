@@ -59,7 +59,8 @@ FRAME_SIZE = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH * FRAME_DURATION_MS // 1000  
 #   VAD_AGGRESSIVENESS 3 = 배경소음 강함 / 낮추면 헛발화 ↑
 #   PRE_BUFFER_SEC 0.3~0.5 = 첫 음절 포착 vs 레이턴시. 0.3에서 "데비야" 첫 글자 잘리면 0.4로.
 #   SILENCE_FRAMES 0.5~0.8 = 반응속도 vs 문장 중간 끊김. 사람이 "어... 그러니까..."처럼 띄우면 0.8.
-#   MIN_SPEECH_FRAMES 0.4~0.5 = 잡음 헛발화 컷. 0.3은 짧은 추임새("응"/"어")도 트리거됨.
+#   MIN_SPEECH_FRAMES 0.2 = 잡음 헛발화 컷. 말소리로 판정된 프레임만 센다 — pre-buffer(0.4초)까지 세던
+#     때는 잡음 한 프레임도 통과해 실시간 대답을 끊었다. 짧고 큰 「야」가 0.28초였다.
 #   MAX_SPEECH_SEC 8 = Qwen3.5-Omni API 권장 길이. 10 넘으면 응답 품질 저하.
 VAD_SAMPLE_RATE = 16000  # webrtcvad는 8k/16k/32k만 지원
 VAD_AGGRESSIVENESS = 3   # 0(느슨) ~ 3(엄격)
@@ -69,7 +70,7 @@ SILENCE_FRAMES = int(0.6 / (FRAME_DURATION_MS / 1000))  # 0.6초 무음 시 발�
 # 실시간 모드는 받아쓰기·대사 생성이 빨라 말 끝 대기가 지연의 큰 몫이 된다. 문장 중간 끊김과 맞바꿔 줄였다.
 LIVE_SILENCE_SEC = 0.45
 LIVE_SILENCE_FRAMES = int(LIVE_SILENCE_SEC / (FRAME_DURATION_MS / 1000))
-MIN_SPEECH_FRAMES = int(0.4 / (FRAME_DURATION_MS / 1000))  # 0.4초 이하는 헛발화로 간주
+MIN_SPEECH_FRAMES = int(0.2 / (FRAME_DURATION_MS / 1000))
 MAX_SPEECH_SEC = 8
 
 OMNI_MODEL = "qwen3.5-omni-plus"
@@ -139,6 +140,7 @@ class SpeechDetector:
         self.decoder = OpusDecoder()
         self.pre_buffer: deque = deque(maxlen=PRE_BUFFER_FRAMES)
         self.speech_chunks: list[bytes] = []
+        self.voiced_frames: int = 0
         self.is_speaking: bool = False
         self.silence_count: int = 0
         self.silence_frames = silence_frames
@@ -169,8 +171,10 @@ class SpeechDetector:
                 if not self.is_speaking:
                     # 발화 시작 -- pre-buffer 포함
                     self.speech_chunks = list(self.pre_buffer)
+                    self.voiced_frames = 0
                     self.is_speaking = True
                 self.speech_chunks.append(pcm)
+                self.voiced_frames += 1
                 self.silence_count = 0
 
                 # 최대 길이 체크
@@ -198,7 +202,7 @@ class SpeechDetector:
 
     def _finalize(self) -> Optional[bytes]:
         """현재 발화를 WAV로 변환하고 초기화"""
-        if len(self.speech_chunks) < MIN_SPEECH_FRAMES:
+        if self.voiced_frames < MIN_SPEECH_FRAMES:
             self.speech_chunks = []
             self.is_speaking = False
             self.silence_count = 0
@@ -479,6 +483,7 @@ class VoiceListenCog(commands.Cog, name="음성듣기"):
 
         if live:
             asyncio.create_task(self._poll_idle(guild_id, sink))
+            await session.wait_warm()
             await interaction.followup.send(f"듣기 시작 - {voice_channel.name} (실시간 대화)\n그냥 말 걸면 돼.")
         else:
             await interaction.followup.send(

@@ -11,6 +11,7 @@ import gc
 import io
 import logging
 import os
+import re
 import time
 import wave
 
@@ -57,8 +58,18 @@ def to_float32(wav_bytes: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def echoes_hotwords(text: str, hotwords: list[str]) -> bool:
+    pieces = [p.strip(" .。") for p in re.split(r"[,，、]", text)]
+    return sum(p in hotwords for p in pieces) >= 3
+
+
 def transcribe(audio: np.ndarray, language: str, hotwords: list[str]) -> str:
-    return model.generate(audio, language=language, hotwords=hotwords or None).text.strip()
+    text = model.generate(audio, language=language, hotwords=hotwords or None).text.strip()
+    # 말소리가 거의 없으면 받아쓸 말 대신 넘겨준 용어 목록을 그대로 읊는다(0.2초 「야」·잡음에서 재현).
+    if hotwords and echoes_hotwords(text, hotwords):
+        log.info("용어 목록을 읊어 용어 없이 다시 받아쓴다")
+        text = model.generate(audio, language=language).text.strip()
+    return text
 
 
 async def handle_transcribe(request: web.Request) -> web.Response:

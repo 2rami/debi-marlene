@@ -79,8 +79,7 @@ async def get_last_sent_video_id_from_channel(channel):
         async for message in channel.history(limit=50):
             if message.author.id != bot_instance.user.id:
                 continue
-            # _send_notification 은 영상 URL 을 메시지 content 로 보냄 (embed.url 은 미설정)
-            # → content 를 먼저 검사해야 중복 체크가 실제로 작동함
+            # 예전 알림은 URL 을 content 로 따로 보냈다 — 그 메시지들도 잡으려고 content 부터 본다
             if message.content:
                 match = pattern.search(message.content)
                 if match:
@@ -127,9 +126,9 @@ async def _send_notification(channel_or_user, video_id, snippet, is_shorts=None)
         embed.set_author(name=author_text, icon_url=char_image)
         embed.set_thumbnail(url=snippet['thumbnails']['high']['url'])
 
-        # DM 메시지 전송
-        sent_message = await channel_or_user.send(video_url)
-        await channel_or_user.send(embed=embed)
+        # 한 메시지로만 보낸다 — 링크를 따로 보내면 디스코드가 그 링크를 또 카드로 펼쳐서
+        # 같은 영상이 공지 두 개로 보인다(서버들에서 「같은 공지 반복」 문의가 왔다).
+        sent_message = await channel_or_user.send(embed=embed)
 
         # User에게 DM을 보낸 경우 채널 정보 저장 — users 단일 문서만 atomic 갱신.
         # 전체 save_settings 는 global(SENT_VIDEO_IDS 등)을 stale 캐시로 덮어써

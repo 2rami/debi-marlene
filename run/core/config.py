@@ -421,6 +421,36 @@ def remove_guild_settings(guild_id):
     return True
 
 
+def restore_guild_settings(guild_id, guild_name=None):
+    """재초대된 서버의 삭제됨 표시를 걷는다 (remove_guild_settings 의 반대).
+
+    save_guild_settings 는 merge 라 필드를 지울 수 없어서, 재초대 뒤에도 STATUS 가 남아
+    다음 재초대 판정·대시보드 표시가 계속 「삭제됨」을 봤다.
+    """
+    global settings_cache
+    settings_cache = None
+
+    fields = {"STATUS": store.DELETE_FIELD, "REMOVED_AT": store.DELETE_FIELD}
+    if guild_name is not None:
+        fields["GUILD_NAME"] = guild_name
+
+    if SETTINGS_BACKEND in ('local', 'dual'):
+        ok = update_guild_fields(guild_id, fields)
+        if SETTINGS_BACKEND == 'local':
+            return ok
+
+    # dual / gcs
+    settings = load_settings(force_reload=True)
+    guild_cfg = settings.get("guilds", {}).get(str(guild_id))
+    if guild_cfg is not None:
+        guild_cfg.pop("STATUS", None)
+        guild_cfg.pop("REMOVED_AT", None)
+        if guild_name is not None:
+            guild_cfg["GUILD_NAME"] = guild_name
+        return save_settings(settings)
+    return True
+
+
 # ─────── 전역 설정 ───────
 
 def get_global_setting(key):

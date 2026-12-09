@@ -20,18 +20,19 @@ def _fetch_non_live_videos_sync():
     googleapiclient 는 동기 블로킹이라 반드시 asyncio.to_thread 로 호출해야
     이벤트 루프가 막히지 않습니다 (안 그러면 슬래시 명령 defer 가 3초 초과해 만료됨).
     """
-    channel_response = youtube.channels().list(part='contentDetails', id=ETERNAL_RETURN_CHANNEL_ID).execute()
+    # 10분 사이 끊긴 keep-alive 연결을 재사용하면 Broken pipe 가 나서 주기 하나를 통째로 놓친다.
+    channel_response = youtube.channels().list(part='contentDetails', id=ETERNAL_RETURN_CHANNEL_ID).execute(num_retries=2)
     if not channel_response.get('items'):
         return []
     uploads_playlist_id = channel_response['items'][0]['contentDetails']['relatedPlaylists']['uploads']
-    playlist_response = youtube.playlistItems().list(part='snippet', playlistId=uploads_playlist_id, maxResults=10).execute()
+    playlist_response = youtube.playlistItems().list(part='snippet', playlistId=uploads_playlist_id, maxResults=10).execute(num_retries=2)
     items = playlist_response.get('items', [])
     if not items:
         return []
     non_live = []
     for item in items:
         vid = item['snippet']['resourceId']['videoId']
-        detail = youtube.videos().list(part='snippet,liveStreamingDetails', id=vid).execute().get('items', [{}])[0]
+        detail = youtube.videos().list(part='snippet,liveStreamingDetails', id=vid).execute(num_retries=2).get('items', [{}])[0]
         if 'liveStreamingDetails' not in detail:
             non_live.append(item)
     return non_live

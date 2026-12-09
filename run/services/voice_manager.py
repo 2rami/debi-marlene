@@ -149,7 +149,8 @@ class VoiceManager:
                     if vc.is_playing():
                         vc.stop()
                     await vc.disconnect()
-                    del self.voice_clients[guild_id]
+                    # disconnect 중에 on_voice_state_update 가 먼저 지워 둘 수 있다.
+                    self.voice_clients.pop(guild_id, None)
 
                     # 상태 정리
                     self.current_type.pop(guild_id, None)

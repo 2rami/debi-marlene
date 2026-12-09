@@ -15,7 +15,7 @@
 - "chat"       : /대화 슬래시 + ChatCog on_message (호명 응답)
 - "solo_chat"  : ChimeInCog 자율 끼어들기 (솔로봇)
 - "tts"        : voice.handle_tts_message
-- "credits"    : 크레딧/도박 (잔고 봉인 — 향후 확장)
+- "credits"    : 크레딧 제한 예약 설정 (현재 미적용)
 
 가드: 모든 함수는 저장소 blocking IO — caller 가 to_thread 로 감쌈.
 """

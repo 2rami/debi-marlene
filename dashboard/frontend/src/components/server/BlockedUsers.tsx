@@ -8,7 +8,7 @@ const FEATURE_OPTIONS: { key: BlockableFeature; label: string; help: string }[] 
   { key: 'chat', label: '대화', help: '/대화 슬래시 + 호명 응답' },
   { key: 'solo_chat', label: '솔로봇 끼어들기', help: '데비/마를렌 솔로봇 자동 응답' },
   { key: 'tts', label: 'TTS', help: 'TTS 음성 읽기' },
-  { key: 'credits', label: '크레딧/도박', help: '향후 확장 — 잔고/베팅 봉인' },
+  { key: 'credits', label: '크레딧 제한 (예정)', help: '현재 저장만 되는 설정' },
 ]
 
 interface Member {

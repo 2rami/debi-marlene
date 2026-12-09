@@ -90,7 +90,11 @@ class RelaunchTests(unittest.TestCase):
         with patch.dict(os.environ, {'TOSS_SECRET_KEY': 'live_unused_test_placeholder'}):
             self.assertFalse(self.client.get('/api/credits/topup/packages').json['available'])
             self.assertEqual(self.client.post('/api/credits/topup/checkout', json={'package_id': 'pkg_1k'}).status_code, 503)
+        credits.credit('local-test-user', 50, 'fixture_credit')
+        before = credits.get_balance('local-test-user')['personal']
         self.assertEqual(self.client.post('/api/credits/gacha', json={'bet': 5}).status_code, 410)
+        self.assertEqual(credits.get_balance('local-test-user')['personal'], before)
+        credits.debit('local-test-user', before, 'fixture_cleanup')
         with patch.dict(os.environ, {'TOSS_SECRET_KEY': 'test_unused_test_placeholder', 'CREDIT_TOPUP_ENABLED': '1', 'FLASK_ENV': 'production'}):
             self.assertFalse(self.client.get('/api/credits/topup/packages').json['available'])
             self.assertEqual(self.client.post('/api/credits/topup/webhook', json={}).status_code, 503)

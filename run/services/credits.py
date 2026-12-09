@@ -40,7 +40,7 @@ TTS_COST_PER_10S = 1
 # ───────────────────── 헬퍼 ─────────────────────
 
 def _today_kst_str() -> str:
-    """KST 기준 오늘 날짜 string. 출석/베팅 일자 키로 사용."""
+    """KST 기준 오늘 날짜 string. 출석 기록 일자 키로 사용."""
     # 봇·대시보드 모두 UTC 환경이라 +9 보정. 실서버 영향 없음.
     from datetime import timedelta
     return (datetime.now(timezone.utc) + timedelta(hours=9)).date().isoformat()
@@ -489,7 +489,7 @@ def mark_topup_canceled(order_id: str, status: str = 'canceled') -> dict:
 
 def _spend_since(user_id, since_iso: Optional[str]) -> int:
     """since_iso(ISO 시각) 이후 해당 사용자의 사용(차감) 크레딧 총합 (양수 반환).
-    debit/donate/gacha 손실 등 amount<0 ledger 를 합산. 미사용분 환불 판정용 —
+    amount<0 인 모든 ledger 기록을 합산. 미사용분 환불 판정용 —
     충전 완료 이후 한 푼이라도 썼으면 0 보다 크다. 조회 실패 시 환불을 중단한다."""
     if not since_iso:
         return 0

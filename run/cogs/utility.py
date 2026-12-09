@@ -104,7 +104,7 @@ class UtilityCog(commands.Cog, name="기타"):
             name="재미",
             value=(
                 f"{self._cmd('퀴즈')} — 퀴즈 게임 (이터널리턴 / 노래)\n"
-                f"{self._cmd('크레딧')} — 내 크레딧 지갑 (도박·출석은 대시보드)"
+                f"{self._cmd('크레딧')} — 내 크레딧 지갑 (출석·충전 안내)"
             ),
             inline=False,
         )

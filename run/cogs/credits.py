@@ -18,9 +18,8 @@ class CreditsCog(commands.Cog, name="크레딧"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="크레딧", description="내 크레딧 지갑 (도박/출석은 대시보드)")
+    @app_commands.command(name="크레딧", description="내 크레딧 지갑 (잔고 확인·출석·충전 안내)")
     async def credits(self, interaction: discord.Interaction):
-        # ephemeral 제거 — 채널에 공개. 베팅 UI 가 봇에서 빠지면서 잔고 노출만 남아 OK.
         await interaction.response.defer()
 
         guild = interaction.guild

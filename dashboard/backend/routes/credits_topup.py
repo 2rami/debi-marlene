@@ -98,18 +98,23 @@ def merchant_info() -> dict | None:
         'phone': 'MERCHANT_BUSINESS_PHONE',
     }
     info = {key: os.getenv(env, '').strip() for key, env in fields.items()}
-    if not all(info.values()):
+    if not all(info[key] for key in ('name', 'registration', 'representative', 'address')):
         return None
     contact = os.getenv('MERCHANT_SUPPORT_EMAIL', '').strip()
     commerce = os.getenv('MERCHANT_COMMERCE_NUMBER', '').strip()
     return {**info, 'email': contact, 'commerce': commerce}
 
 
+def merchant_disclosure_ready() -> bool:
+    info = merchant_info()
+    return info is not None and bool(info['phone'])
+
+
 def _topup_live_ready() -> bool:
     if os.getenv('CREDIT_TOPUP_ENABLED') != '1' or not provider_configured():
         return False
     if provider_live_configured():
-        return merchant_info() is not None
+        return merchant_disclosure_ready()
     return os.getenv('FLASK_ENV') == 'development'
 
 

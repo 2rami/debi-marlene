@@ -169,7 +169,7 @@ function App() {
 
           <Route path="*" element={<NotFound />} />
         </Routes>
-        {['/landing', '/dashboard', '/terms', '/privacy', '/about'].includes(pathname.replace(/\/$/, '')) || pathname.startsWith('/guide/') || pathname.startsWith('/payment/') || pathname.startsWith('/servers/') ? <MerchantFooter /> : null}
+        {['/landing', '/dashboard', '/terms', '/privacy', '/about'].includes(pathname.replace(/\/$/, '')) || pathname.startsWith('/guide/') || pathname.startsWith('/payment/') || pathname.startsWith('/servers/') ? <MerchantFooter showProducts={pathname.replace(/\/$/, '') === '/landing'} /> : null}
         {!pathname.startsWith('/me/operations') && !pathname.startsWith('/payment/') && <CookieConsent />}
       </div>
     </AuthProvider>

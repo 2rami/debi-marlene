@@ -21,7 +21,7 @@ if _PROJECT_ROOT not in sys.path:
 
 from run.core import store  # noqa: E402
 from run.services.operations import report  # noqa: E402
-from .credits_topup import _topup_live_ready, payment_provider, provider_live_configured, merchant_info  # noqa: E402
+from .credits_topup import _topup_live_ready, payment_provider, provider_live_configured, merchant_disclosure_ready  # noqa: E402
 
 logger = logging.getLogger(__name__)
 me_bp = Blueprint('me', __name__)
@@ -95,7 +95,7 @@ def operations():
     data['payments']['available'] = _topup_live_ready()
     data['payments']['provider_configured'] = provider_live_configured()
     data['payments']['provider'] = payment_provider()
-    data['payments']['merchant_ready'] = merchant_info() is not None
+    data['payments']['merchant_ready'] = merchant_disclosure_ready()
     response = jsonify(data)
     response.headers['Cache-Control'] = 'private, no-store'
     return response

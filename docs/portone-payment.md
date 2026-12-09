@@ -28,7 +28,7 @@ MERCHANT_SUPPORT_EMAIL=
 MERCHANT_COMMERCE_NUMBER=
 ```
 
-테스트 채널은 `FLASK_ENV=development`에서만 사용할 수 있다. 운영에서는 라이브 채널과 API 시크릿이 있어야 하며, 위 사전 조건을 충족한 후 `PORTONE_CHANNEL_TYPE=LIVE`와 `CREDIT_TOPUP_ENABLED=1`로 명시적으로 개방한다. 사업자등록증과 일치하는 공개용 판매자 정보를 입력·검토하고 `MERCHANT_DISCLOSURE_ENABLED=1`로 공개해야 신규 라이브 주문을 열 수 있다. 대표자 신분증·계좌 정보는 이 공개 설정에 포함하지 않는다. [심사 필수 구축요건](https://help.portone.io/content/requirements)을 참고한다. 주문은 운영 DB에서 테스트하지 않는다. 웹훅 URL은 `https://debimarlene.com/api/credits/topup/portone/webhook`이다. 서버는 웹훅의 결제 ID로 포트원 API를 재조회해 주문의 가격, 스토어, 채널, 환경, 결제 완료 상태를 대조한다.
+테스트 채널은 `FLASK_ENV=development`에서만 사용할 수 있다. 운영에서는 라이브 채널과 API 시크릿이 있어야 하며, 위 사전 조건을 충족한 후 `PORTONE_CHANNEL_TYPE=LIVE`와 `CREDIT_TOPUP_ENABLED=1`로 명시적으로 개방한다. 사업자등록증과 일치하는 공개용 판매자 정보를 입력·검토하고 `MERCHANT_DISCLOSURE_ENABLED=1`로 공개해야 한다. 주소 공개 동의를 받은 경우 전화번호가 미등록이어도 승인된 사업자 정보는 표시할 수 있으나, 공개 고객센터 전화가 설정되기 전에는 신규 라이브 주문을 차단한다. 대표자 신분증·계좌 정보는 이 공개 설정에 포함하지 않는다. [심사 필수 구축요건](https://help.portone.io/content/requirements)을 참고한다. 주문은 운영 DB에서 테스트하지 않는다. 이미 배포된 정적 랜딩 HTML을 유지하는 선택 배포에서는 API 설정 반영 후 `python3 scripts/render_portone_landing.py --landing <static>/landing/index.html`로 공개 상품·사업자 정보 블록을 갱신한다. 웹훅 URL은 `https://debimarlene.com/api/credits/topup/portone/webhook`이다. 서버는 웹훅의 결제 ID로 포트원 API를 재조회해 주문의 가격, 스토어, 채널, 환경, 결제 완료 상태를 대조한다.
 
 - [V2 결제창 연동](https://developers.portone.io/opi/ko/integration/start/v2/checkout)
 - [KG이니시스 V2 채널 연동](https://developers.portone.io/opi/ko/integration/pg/v2/inicis-v2)

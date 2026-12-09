@@ -140,6 +140,11 @@ class RelaunchTests(unittest.TestCase):
                 self.assertTrue(available['available'])
                 self.assertEqual(available['merchant']['name'], 'Fixture Merchant')
                 self.assertNotIn('local-fixture', str(available))
+                with patch.dict(os.environ, {'MERCHANT_BUSINESS_PHONE': ''}):
+                    partial = self.client.get('/api/credits/topup/packages').json
+                    self.assertFalse(partial['available'])
+                    self.assertEqual(partial['merchant']['name'], 'Fixture Merchant')
+                    self.assertEqual(partial['merchant']['phone'], '')
                 with patch.dict(os.environ, {'MERCHANT_BUSINESS_ADDRESS': ''}):
                     incomplete = self.client.get('/api/credits/topup/packages').json
                     self.assertFalse(incomplete['available'])
